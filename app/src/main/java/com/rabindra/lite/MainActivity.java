@@ -1357,6 +1357,11 @@ public class MainActivity extends AppCompatActivity {
     private boolean waitingA11yResume = false;
     private final HardwareTouch hardwareTouch = new HardwareTouch();
 
+    // CF Cookie Bridge — Chrome-based fallback solver
+    private final CfCookieBridge cfCookieBridge = new CfCookieBridge();
+    private volatile boolean cfChromeLaunched = false;
+    private volatile String cfChallengeHost = "liteshort.com";
+
     private void cancelTurnstileAutoClick() {
         tsSolving = false;
         tsGen++;
@@ -1408,9 +1413,19 @@ public class MainActivity extends AppCompatActivity {
     private void scheduleTurnstileAutoClick() {
         if (tsSolving) return;
         tsSolving = true;
+        cfChromeLaunched = false; // reset chrome launched flag for new attempt
         final int gen = tsGen;
         if (!AutoClickService.isConnected()) {
             ensureAccessibilityServiceEnabled(false);
+        }
+        // Track which host we're on for Chrome fallback
+        String curUrl = webView.getUrl();
+        if (curUrl != null && !curUrl.isEmpty() && !curUrl.equals("about:blank")) {
+            try {
+                android.net.Uri uri = android.net.Uri.parse(curUrl);
+                String h = uri.getHost();
+                if (h != null && !h.isEmpty()) cfChallengeHost = h;
+            } catch (Exception ignored) {}
         }
         tvStatus.setTextColor(Color.parseColor("#00BCD4"));
         tvStatus.setText("AutoClick: waiting for Turnstile...");
@@ -1459,12 +1474,68 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
+    /**
+     * Launches Chrome for CF challenge resolution, then polls Chrome's cookie DB
+     * for cf_clearance. On success, injects cookie into WebView and reloads.
+     */
+    private void launchChromeForCfSolve(final String host) {
+        if (cfChromeLaunched) return;
+        cfChromeLaunched = true;
+        cfCookieBridge.cancel(); // cancel any prior poll
+
+        tvStatus.setTextColor(Color.parseColor("#FF9800"));
+        tvStatus.setText("Opening Chrome to solve CF...");
+
+        // Launch Chrome with the CF challenge URL — Chrome passes natively
+        final String cfUrl = "https://" + host;
+        CfCookieBridge.launchChrome(this, cfUrl);
+
+        // Poll Chrome cookie DB in background
+        cfCookieBridge.pollForCfClearance(host, 90000, new CfCookieBridge.Callback() {
+            @Override
+            public void onClearanceFound(String cookieValue) {
+                mainHandler.post(() -> {
+                    cfChromeLaunched = false;
+                    tvStatus.setTextColor(Color.parseColor("#00E676"));
+                    tvStatus.setText("CF cookie found! Injecting...");
+                    // Inject into WebView CookieManager
+                    CfCookieBridge.injectClearanceCookie(host, cookieValue);
+                    // Also inject for liteshort.com root
+                    CfCookieBridge.injectClearanceCookie("liteshort.com", cookieValue);
+                    // Cancel turnstile auto-click and reload
+                    cancelTurnstileAutoClick();
+                    // Short delay then reload — WebView will now have cf_clearance so CF should let through
+                    mainHandler.postDelayed(() -> {
+                        if (!isRotating && !isResetting) {
+                            String reloadUrl = webView.getUrl();
+                            if (reloadUrl == null || reloadUrl.equals("about:blank")
+                                    || reloadUrl.contains("/cdn-cgi/")) {
+                                reloadUrl = TARGET_URL;
+                            }
+                            webView.loadUrl(reloadUrl);
+                        }
+                    }, 800);
+                });
+            }
+
+            @Override
+            public void onTimeout() {
+                mainHandler.post(() -> {
+                    cfChromeLaunched = false;
+                    tvStatus.setTextColor(Color.parseColor("#FFA500"));
+                    tvStatus.setText("CF: tap checkbox in app manually");
+                    tsSolving = false;
+                });
+            }
+        });
+    }
+
     private void findAndClickTurnstile(final int attempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
         if (attempt >= 6) {
+            // Click attempts exhausted — switch to Chrome-based solver
             tsSolving = false;
-            tvStatus.setTextColor(Color.parseColor("#FFA500"));
-            tvStatus.setText("Turnstile: tap checkbox manually");
+            launchChromeForCfSolve(cfChallengeHost);
             return;
         }
 
@@ -2654,6 +2725,7 @@ public class MainActivity extends AppCompatActivity {
 
         super.onResume();
 
+        // Case 1: User enabled accessibility service manually — retry Turnstile auto-click
         if (waitingA11yResume && AutoClickService.isConnected()) {
 
             waitingA11yResume = false;
@@ -2662,6 +2734,36 @@ public class MainActivity extends AppCompatActivity {
 
             scheduleTurnstileAutoClick();
 
+        }
+
+        // Case 2: User returned from Chrome after solving CF manually — try to extract cookie
+        if (cfChromeLaunched && !cfCookieBridge.isPolling()) {
+            // Resume polling in case it was cancelled or hadn't started yet
+            final String host = cfChallengeHost;
+            cfCookieBridge.pollForCfClearance(host, 30000, new CfCookieBridge.Callback() {
+                @Override
+                public void onClearanceFound(String cookieValue) {
+                    mainHandler.post(() -> {
+                        cfChromeLaunched = false;
+                        tvStatus.setTextColor(Color.parseColor("#00E676"));
+                        tvStatus.setText("CF cookie injected! Reloading...");
+                        CfCookieBridge.injectClearanceCookie(host, cookieValue);
+                        CfCookieBridge.injectClearanceCookie("liteshort.com", cookieValue);
+                        cancelTurnstileAutoClick();
+                        mainHandler.postDelayed(() -> {
+                            if (!isRotating && !isResetting) {
+                                webView.loadUrl(TARGET_URL);
+                            }
+                        }, 600);
+                    });
+                }
+                @Override
+                public void onTimeout() {
+                    mainHandler.post(() -> {
+                        cfChromeLaunched = false;
+                    });
+                }
+            });
         }
 
     }
@@ -2705,6 +2807,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
 
         disarmWatchdog();
+
+        cfCookieBridge.cancel();
 
         try {
 
