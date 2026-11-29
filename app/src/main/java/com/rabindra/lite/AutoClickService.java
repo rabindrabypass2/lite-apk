@@ -102,7 +102,7 @@ public class AutoClickService extends AccessibilityService {
     }
 
     /** Flashes a brief non-touchable ring at (screenX, screenY) in TYPE_ACCESSIBILITY_OVERLAY */
-    private void showTapIndicator(final int screenX, final int screenY) {
+    public void showTapIndicator(final int screenX, final int screenY) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1 || windowManager == null) return;
         mainHandler.post(() -> {
             try {
