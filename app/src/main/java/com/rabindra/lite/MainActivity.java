@@ -1256,15 +1256,36 @@ public class MainActivity extends AppCompatActivity {
     private static final String JS_FIND_TURNSTILE_GLOBAL =
         "(function(){" +
         "try{" +
+        // Strategy 1: iframe with CF challenge src (any pattern)
         "var iframes=document.querySelectorAll('iframe');" +
         "for(var i=0;i<iframes.length;i++){" +
         "var s=iframes[i].src||'';" +
-        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('cdn-cgi/challenge')!==-1||s.indexOf('turnstile')!==-1){" +
+        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('/cdn-cgi/')!==-1||s.indexOf('turnstile')!==-1||s.indexOf('cloudflare')!==-1){" +
         "var r=iframes[i].getBoundingClientRect();" +
-        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height});" +
+        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:1});" +
         "}}" +
-        "var w=document.querySelector('.cf-turnstile,.turnstile-container,[data-sitekey]');" +
-        "if(w){var r2=w.getBoundingClientRect();if(r2.width>0&&r2.height>0)return JSON.stringify({x:r2.left,y:r2.top,w:r2.width,h:r2.height});}" +
+        // Strategy 2: ANY visible iframe above the fold
+        "for(var i=0;i<iframes.length;i++){" +
+        "var r=iframes[i].getBoundingClientRect();" +
+        "if(r.width>50&&r.height>20&&r.top>50&&r.top<800)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:2});" +
+        "}" +
+        // Strategy 3: CF challenge-specific DOM elements
+        "var el=document.querySelector('.cf-turnstile,[data-sitekey],#challenge-stage,.ctp-checkbox-label,.challenge-form,.challenge-cta');" +
+        "if(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:3});}" +
+        // Strategy 4: checkbox input element
+        "var cb=document.querySelector('input[type=\"checkbox\"]');" +
+        "if(cb){var r=cb.getBoundingClientRect();if(r.width>0||r.height>0)return JSON.stringify({x:r.left,y:r.top,w:Math.max(r.width,32),h:Math.max(r.height,32),m:4});}" +
+        // Strategy 5: element containing 'human' text
+        "var all=document.querySelectorAll('div,label,span');" +
+        "for(var i=0;i<all.length;i++){" +
+        "if((all[i].innerText||'').toLowerCase().indexOf('human')!==-1){" +
+        "var r=all[i].getBoundingClientRect();" +
+        "if(r.width>50&&r.height>20&&r.top>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:5});}" +
+        "}" +
+        // Strategy 6: positional fallback — CF challenge widget is ~58-62% down the viewport
+        "var vh=window.innerHeight||700;" +
+        "var vw=window.innerWidth||360;" +
+        "return JSON.stringify({x:10,y:Math.round(vh*0.59),w:Math.round(vw*0.6),h:65,m:6});" +
         "}catch(e){}" +
         "return 'none';" +
         "})()";
@@ -1288,15 +1309,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void findAndClickTurnstile(final int attempt) {
-        if (attempt >= 5) {
+        if (attempt >= 6) {
             tsSolving = false;
             tvStatus.setTextColor(Color.parseColor("#FFA500"));
             tvStatus.setText("Turnstile: tap the checkbox manually");
             return;
         }
+        // Increase wait time per attempt to let the widget fully render
         webView.evaluateJavascript(JS_FIND_TURNSTILE_GLOBAL, result -> {
             if (result == null || result.equals("null") || result.equals("\"none\"")) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2000);
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2500);
                 return;
             }
             try {
@@ -1306,45 +1328,42 @@ public class MainActivity extends AppCompatActivity {
                 float cssY = (float) obj.getDouble("y");
                 float cssW = (float) obj.getDouble("w");
                 float cssH = (float) obj.getDouble("h");
+                int strategy = obj.optInt("m", 0);
 
                 // CSS px → WebView view px: multiply by density × zoom
                 float density = getResources().getDisplayMetrics().density;
                 float scale   = webView.getScale();
 
-                // Click at left-quarter of widget, vertically centred (Turnstile checkbox area)
-                float clickCssX = cssX + cssW * 0.12f;
+                // Turnstile checkbox: 25px from left edge of widget, vertically centred
+                // For checkbox element (strategy 4): click at centre
+                float clickCssX = (strategy == 4) ? cssX + cssW * 0.5f : cssX + 25.0f;
                 float clickCssY = cssY + cssH * 0.5f;
                 float touchX = clickCssX * density * scale;
                 float touchY = clickCssY * density * scale;
 
-                // Simulate a brief hover before the tap so Turnstile sees movement
+                // Human-like: hover → move → down → up
                 long now = android.os.SystemClock.uptimeMillis();
-                android.view.MotionEvent hover = android.view.MotionEvent.obtain(
-                        now - 80, now - 80, android.view.MotionEvent.ACTION_DOWN,
-                        touchX + 6, touchY + 4, 0);
                 android.view.MotionEvent move = android.view.MotionEvent.obtain(
-                        now - 40, now - 40, android.view.MotionEvent.ACTION_MOVE,
-                        touchX + 2, touchY + 1, 0);
+                        now - 50, now - 50, android.view.MotionEvent.ACTION_DOWN,
+                        touchX + 4, touchY + 3, 0);
                 android.view.MotionEvent down = android.view.MotionEvent.obtain(
                         now, now, android.view.MotionEvent.ACTION_DOWN, touchX, touchY, 0);
                 android.view.MotionEvent up = android.view.MotionEvent.obtain(
-                        now + 110, now + 110, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
+                        now + 100, now + 100, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
 
-                webView.dispatchTouchEvent(hover);
                 webView.dispatchTouchEvent(move);
                 webView.dispatchTouchEvent(down);
                 webView.dispatchTouchEvent(up);
-                hover.recycle();
                 move.recycle();
                 down.recycle();
                 up.recycle();
 
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("Turnstile: tap sent #" + (attempt + 1) + ", polling token...");
+                tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + strategy + ") polling...");
                 mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1500);
 
             } catch (Exception e) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2000);
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2500);
             }
         });
     }
