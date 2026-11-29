@@ -1301,36 +1301,43 @@ public class MainActivity extends AppCompatActivity {
         "(function(){" +
         "try{" +
         "var vh=window.innerHeight||750,vw=window.innerWidth||360;" +
-        // Strategy 1: CF/Turnstile iframe in light DOM
+        // Strategy 1: Parent host box of cf-turnstile-response hidden input
+        "var resp=document.querySelector('[name=\"cf-turnstile-response\"]');" +
+        "if(resp){" +
+        "var p=resp.parentElement;" +
+        "for(var up=0;up<3&&p;up++,p=p.parentElement){" +
+        "var pr=p.getBoundingClientRect();" +
+        "if(pr.width>=240&&pr.width<=380&&pr.height>=48&&pr.height<=110){" +
+        "return JSON.stringify({x:pr.left,y:pr.top,w:pr.width,h:pr.height,m:1,vw:vw,vh:vh});" +
+        "}}}" +
+        // Strategy 2: Closed Shadow-DOM Turnstile host div (~300x65 with empty light-DOM innerText)
+        "var divs=document.querySelectorAll('div');" +
+        "for(var i=0;i<divs.length;i++){" +
+        "var dr=divs[i].getBoundingClientRect();" +
+        "if(dr.width>=250&&dr.width<=360&&dr.height>=52&&dr.height<=95&&dr.top>120&&dr.bottom<vh-60){" +
+        "var dt=(divs[i].innerText||'').trim();" +
+        "if(dt.length===0)return JSON.stringify({x:dr.left,y:dr.top,w:dr.width,h:dr.height,m:2,vw:vw,vh:vh});" +
+        "}}" +
+        // Strategy 3: CF/Turnstile iframe or visible iframe
         "var iframes=document.querySelectorAll('iframe');" +
         "for(var i=0;i<iframes.length;i++){" +
-        "var s=iframes[i].src||'';" +
-        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('/cdn-cgi/')!==-1||s.indexOf('turnstile')!==-1||s.indexOf('cloudflare')!==-1){" +
         "var r=iframes[i].getBoundingClientRect();" +
-        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:1,vw:vw,vh:vh});" +
-        "}}" +
-        // Strategy 2: Any visible iframe inside viewport
-        "for(var i=0;i<iframes.length;i++){" +
-        "var r=iframes[i].getBoundingClientRect();" +
-        "if(r.width>50&&r.height>20&&r.top>30&&r.top<vh)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:2,vw:vw,vh:vh});" +
+        "if(r.width>=220&&r.height>=45&&r.top>60&&r.top<vh-40)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:3,vw:vw,vh:vh});" +
         "}" +
-        // Strategy 3: CF challenge DOM containers
-        "var el=document.querySelector('.cf-turnstile,#turnstile-wrapper,[data-sitekey],#challenge-stage,.ctp-checkbox-label,.challenge-form,.challenge-cta');" +
-        "if(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:3,vw:vw,vh:vh});}" +
         // Strategy 4: Checkbox input element
         "var cb=document.querySelector('input[type=\"checkbox\"]');" +
-        "if(cb){var r=cb.getBoundingClientRect();if(r.width>0||r.height>0)return JSON.stringify({x:r.left,y:r.top,w:Math.max(r.width,32),h:Math.max(r.height,32),m:4,vw:vw,vh:vh});}" +
-        // Strategy 5: Light-DOM text anchor — CF Turnstile sits ~24-32px directly below "not a bot." / "malicious bots" paragraph
-        "var els=document.querySelectorAll('p,div,span');" +
-        "for(var i=els.length-1;i>=0;i--){" +
-        "var txt=(els[i].innerText||'').toLowerCase();" +
-        "if(txt.indexOf('not a bot')!==-1||txt.indexOf('malicious bots')!==-1||txt.indexOf('security service')!==-1){" +
-        "var r=els[i].getBoundingClientRect();" +
-        "if(r.width>100&&r.height>10&&r.height<250&&r.bottom>0&&r.bottom<vh-80){" +
-        "return JSON.stringify({x:r.left,y:r.bottom+26,w:Math.min(300,r.width),h:65,m:5,vw:vw,vh:vh});" +
+        "if(cb){var r=cb.getBoundingClientRect();if(r.width>0||r.height>0)return JSON.stringify({x:r.left,y:r.top,w:Math.max(r.width,26),h:Math.max(r.height,26),m:4,vw:vw,vh:vh});}" +
+        // Strategy 5: Smallest leaf <p>/<span> with 'not a bot' — Turnstile box sits ~32px below it, aligned at r.left
+        "var ps=document.querySelectorAll('p,span');" +
+        "for(var i=ps.length-1;i>=0;i--){" +
+        "var txt=(ps[i].innerText||'').toLowerCase();" +
+        "if(txt.indexOf('not a bot')!==-1||txt.indexOf('malicious bots')!==-1){" +
+        "var r=ps[i].getBoundingClientRect();" +
+        "if(r.width>120&&r.height>10&&r.height<140&&r.bottom>0&&r.bottom<vh-90){" +
+        "return JSON.stringify({x:r.left,y:r.bottom+32,w:300,h:65,m:5,vw:vw,vh:vh});" +
         "}}}" +
-        // Strategy 6: Positional fallback calibrated for mobile viewport (~42% down)
-        "return JSON.stringify({x:Math.round(vw*0.04),y:Math.round(vh*0.42),w:Math.round(vw*0.8),h:65,m:6,vw:vw,vh:vh});" +
+        // Strategy 6: Fallback calibrated to screenshot widget box (left ~4% vw, top ~42% vh, 300x65)
+        "return JSON.stringify({x:Math.round(vw*0.042),y:Math.round(vh*0.415),w:300,h:65,m:6,vw:vw,vh:vh});" +
         "}catch(e){}" +
         "return 'none';" +
         "})()";
@@ -1418,7 +1425,7 @@ public class MainActivity extends AppCompatActivity {
             boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
                 if (gen != tsGen) return;
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("A11yTap(s" + strategy + ") #" + (attempt + 1) + " waiting...");
+                tvStatus.setText("A11yTap(s" + strategy + ") " + screenX + "," + screenY);
                 mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
             });
             if (!dispatched) {
@@ -1484,8 +1491,8 @@ public class MainActivity extends AppCompatActivity {
                 float scaleX = (wvW > 0 && vw > 0) ? ((float) wvW / vw) : density;
                 float scaleY = (wvH > 0 && vh > 0) ? ((float) wvH / vh) : density;
 
-                // Checkbox center: 28 CSS px from left edge of Turnstile box, vertically centered
-                float clickCssX = (strategy == 4) ? (cssX + cssW * 0.5f) : (cssX + 28.0f);
+                // Checkbox center: 29 CSS px from left edge of Turnstile box, vertically centered
+                float clickCssX = (strategy == 4) ? (cssX + cssW * 0.5f) : (cssX + 29.0f);
                 float clickCssY = cssY + cssH * 0.5f;
 
                 int screenTapX = wvLoc[0] + Math.round(clickCssX * scaleX);
