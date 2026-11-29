@@ -717,15 +717,23 @@ public class MainActivity extends AppCompatActivity {
 
         "            if (typeof app_vars !== 'undefined' && app_vars && (app_vars.enable_captcha === 'yes' || app_vars.captcha_shortlink === 'yes')) {\n" +
 
-        "                if (!window.__ls_cap_notice && window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                var tkEl = document.querySelector('[name=\"cf-turnstile-response\"]');\n" +
 
-        "                    window.__ls_cap_notice = true;\n" +
+        "                if (!tkEl || !tkEl.value) {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('LiteShort: complete captcha manually');\n" +
+        "                    if (!window.__ls_cap_notice && window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+
+        "                        window.__ls_cap_notice = true;\n" +
+
+        "                        window.AndroidBridge.onStatusUpdate('LiteShort: auto-solving Turnstile...');\n" +
+
+        "                    }\n" +
+
+        "                    return;\n" +
 
         "                }\n" +
 
-        "                return;\n" +
+        "                // token present — fall through so POST body includes cf-turnstile-response\n" +
 
         "            }\n" +
 
@@ -1229,6 +1237,129 @@ public class MainActivity extends AppCompatActivity {
 
 
 
+    // ── FlareSolverr-style Turnstile auto-click ────────────────────────────────
+
+    private static final String JS_FIND_TURNSTILE =
+        "(function(){" +
+        "try{" +
+        "var iframes=document.querySelectorAll('iframe');" +
+        "for(var i=0;i<iframes.length;i++){" +
+        "var s=iframes[i].src||'';" +
+        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('cdn-cgi/challenge')!==-1){" +
+        "var r=iframes[i].getBoundingClientRect();" +
+        "return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height});" +
+        "}}" +
+        "}catch(e){}" +
+        "return 'none';" +
+        "})()";
+
+    private static final String JS_FIND_TURNSTILE_GLOBAL =
+        "(function(){" +
+        "try{" +
+        "var iframes=document.querySelectorAll('iframe');" +
+        "for(var i=0;i<iframes.length;i++){" +
+        "var s=iframes[i].src||'';" +
+        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('cdn-cgi/challenge')!==-1||s.indexOf('turnstile')!==-1){" +
+        "var r=iframes[i].getBoundingClientRect();" +
+        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height});" +
+        "}}" +
+        "var w=document.querySelector('.cf-turnstile,.turnstile-container,[data-sitekey]');" +
+        "if(w){var r2=w.getBoundingClientRect();if(r2.width>0&&r2.height>0)return JSON.stringify({x:r2.left,y:r2.top,w:r2.width,h:r2.height});}" +
+        "}catch(e){}" +
+        "return 'none';" +
+        "})()";
+
+    private static final String JS_GET_TURNSTILE_TOKEN =
+        "(function(){" +
+        "try{" +
+        "var el=document.querySelector('[name=\"cf-turnstile-response\"]');" +
+        "return (el&&el.value&&el.value.length>10)?el.value:'';" +
+        "}catch(e){return '';}" +
+        "})()";
+
+    private boolean tsSolving = false;
+
+    private void scheduleTurnstileAutoClick() {
+        if (tsSolving) return;
+        tsSolving = true;
+        tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+        tvStatus.setText("Turnstile: detecting...");
+        mainHandler.postDelayed(() -> findAndClickTurnstile(0), 2800);
+    }
+
+    private void findAndClickTurnstile(final int attempt) {
+        if (attempt >= 4) {
+            tsSolving = false;
+            tvStatus.setTextColor(Color.parseColor("#FFA500"));
+            tvStatus.setText("Turnstile: tap the checkbox manually");
+            return;
+        }
+        webView.evaluateJavascript(JS_FIND_TURNSTILE_GLOBAL, result -> {
+            if (result == null || result.equals("null") || result.equals("\"none\"")) {
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 1800);
+                return;
+            }
+            try {
+                String json = result.replaceAll("^\"|\"$", "").replace("\\\"", "\"").replace("\\'", "'");
+                org.json.JSONObject obj = new org.json.JSONObject(json);
+                float cssX = (float) obj.getDouble("x");
+                float cssY = (float) obj.getDouble("y");
+                float cssW = (float) obj.getDouble("w");
+                float cssH = (float) obj.getDouble("h");
+
+                float scale = webView.getScale();
+                // Turnstile checkbox is ~24px from iframe left edge, vertically centred
+                float touchX = (cssX + Math.min(24.0f, cssW * 0.1f)) * scale;
+                float touchY = (cssY + cssH / 2.0f) * scale;
+
+                long now = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                        now, now, android.view.MotionEvent.ACTION_DOWN, touchX, touchY, 0);
+                android.view.MotionEvent up = android.view.MotionEvent.obtain(
+                        now, now + 100, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
+                webView.dispatchTouchEvent(down);
+                webView.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+
+                tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+                tvStatus.setText("Turnstile: clicked (" + (attempt + 1) + "), waiting for token...");
+                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1500);
+
+            } catch (Exception e) {
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2000);
+            }
+        });
+    }
+
+    private void pollTurnstileToken(final int poll, final int clickAttempt) {
+        if (poll >= 12) {
+            // 12s without token — retry click
+            mainHandler.postDelayed(() -> findAndClickTurnstile(clickAttempt + 1), 300);
+            return;
+        }
+        webView.evaluateJavascript(JS_GET_TURNSTILE_TOKEN, token -> {
+            String t = (token != null) ? token.replaceAll("^\"|\"$", "") : "";
+            if (!t.isEmpty()) {
+                onTurnstileSolved();
+            } else {
+                mainHandler.postDelayed(() -> pollTurnstileToken(poll + 1, clickAttempt), 1000);
+            }
+        });
+    }
+
+    private void onTurnstileSolved() {
+        tsSolving = false;
+        tvStatus.setTextColor(Color.parseColor("#00E676"));
+        tvStatus.setText("Turnstile: solved! Submitting...");
+        // Reset flags so handleLiteshortCloudTheme re-runs with token in POST body
+        webView.evaluateJavascript(
+            "try{window.__ls_cap_notice=false;window.__ls_xhr_done=false;}catch(e){}", null);
+        mainHandler.postDelayed(() -> webView.evaluateJavascript(SCRIPT_LITE, null), 400);
+    }
+
+
+
     public class WebAppInterface {
 
         @JavascriptInterface
@@ -1611,6 +1742,11 @@ public class MainActivity extends AppCompatActivity {
 
 
                 view.evaluateJavascript(SCRIPT_LITE, null);
+
+                // FlareSolverr-style: auto-detect and click Turnstile widget on liteshort pages
+                if (url.contains("liteshort.com")) {
+                    scheduleTurnstileAutoClick();
+                }
 
             }
 
@@ -2091,6 +2227,7 @@ public class MainActivity extends AppCompatActivity {
         if (isRotating) return;
 
         isRotating = true;
+        tsSolving = false;
 
         isMediafireTriggering = false;
 
