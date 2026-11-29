@@ -64,18 +64,42 @@ public class AutoClickService extends AccessibilityService {
 
     /**
      * Dispatches a single tap gesture at exact screen coordinates via Android Accessibility
-     * (API 24+). Indistinguishable from a physical finger tap by WebView/Cloudflare JS.
+     * (API 24+). Uses tiny randomized drift and duration so repeated clicks look human.
      */
     public boolean performTap(float screenX, float screenY, final Runnable onDone) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false;
         }
-        Path path = new Path();
-        path.moveTo(screenX, screenY);
-        // Tiny 1-2px micro-jitter over ~85-115ms mirrors natural human finger contact
-        path.lineTo(screenX + 1.2f, screenY + 0.8f);
-        long durationMs = 85 + RANDOM.nextInt(30);
+        float jx = (RANDOM.nextFloat() - 0.5f) * 5.0f;
+        float jy = (RANDOM.nextFloat() - 0.5f) * 4.0f;
+        float sx = screenX + jx;
+        float sy = screenY + jy;
+        float ex = sx + (RANDOM.nextFloat() - 0.3f) * 2.5f;
+        float ey = sy + (RANDOM.nextFloat() - 0.3f) * 2.0f;
 
+        Path path = new Path();
+        path.moveTo(sx, sy);
+        path.quadTo((sx + ex) * 0.5f + 0.6f, (sy + ey) * 0.5f - 0.4f, ex, ey);
+        long durationMs = 70 + RANDOM.nextInt(55);
+
+        return dispatchSingleStroke(path, durationMs, onDone);
+    }
+
+    /** Dispatches a gentle finger swipe/scroll gesture via AccessibilityService */
+    public boolean performSwipe(float x1, float y1, float x2, float y2, long durationMs, final Runnable onDone) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.quadTo((x1 + x2) * 0.5f + 4f, (y1 + y2) * 0.5f, x2, y2);
+        return dispatchSingleStroke(path, Math.max(80, durationMs), onDone);
+    }
+
+    private boolean dispatchSingleStroke(Path path, long durationMs, final Runnable onDone) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return false;
+        }
         GestureDescription.StrokeDescription stroke =
                 new GestureDescription.StrokeDescription(path, 0, durationMs);
         GestureDescription gesture = new GestureDescription.Builder()
