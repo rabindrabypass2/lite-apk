@@ -3,28 +3,33 @@ package com.rabindra.lite;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.util.ArrayDeque;
-import java.util.Random;
 
 /**
  * PlayStore Auto-Clicker style AccessibilityService.
- * Uses AccessibilityService.dispatchGesture() (system-level touch injection)
- * and optionally reads WebView accessibility tree nodes to locate Turnstile checkboxes
- * inside closed Shadow DOM / cross-origin iframes.
+ * Uses single-point stationary AccessibilityService.dispatchGesture() (exact PlayStore method)
+ * and flashes a non-touchable TYPE_ACCESSIBILITY_OVERLAY ring at the exact tapped pixel.
  */
 public class AutoClickService extends AccessibilityService {
 
     private static volatile AutoClickService instance;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private static final Random RANDOM = new Random();
+    private WindowManager windowManager;
 
     public static AutoClickService getInstance() {
         return instance;
@@ -38,11 +43,12 @@ public class AutoClickService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Passive listener; gestures and tree queries are driven on-demand by MainActivity
+        // Passive; taps and node lookups are driven on-demand by MainActivity
     }
 
     @Override
@@ -63,45 +69,21 @@ public class AutoClickService extends AccessibilityService {
     }
 
     /**
-     * Dispatches a single tap gesture at exact screen coordinates via Android Accessibility
-     * (API 24+). Uses tiny randomized drift and duration so repeated clicks look human.
+     * Exact PlayStore Auto-Clicker tap:
+     * Single-point Path.moveTo(x, y) with 45ms StrokeDescription via dispatchGesture().
+     * No drag/swipe path so Turnstile registers a clean stationary finger tap.
      */
     public boolean performTap(float screenX, float screenY, final Runnable onDone) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return false;
         }
-        float jx = (RANDOM.nextFloat() - 0.5f) * 5.0f;
-        float jy = (RANDOM.nextFloat() - 0.5f) * 4.0f;
-        float sx = screenX + jx;
-        float sy = screenY + jy;
-        float ex = sx + (RANDOM.nextFloat() - 0.3f) * 2.5f;
-        float ey = sy + (RANDOM.nextFloat() - 0.3f) * 2.0f;
+        showTapIndicator(Math.round(screenX), Math.round(screenY));
 
         Path path = new Path();
-        path.moveTo(sx, sy);
-        path.quadTo((sx + ex) * 0.5f + 0.6f, (sy + ey) * 0.5f - 0.4f, ex, ey);
-        long durationMs = 70 + RANDOM.nextInt(55);
+        path.moveTo(screenX, screenY);
 
-        return dispatchSingleStroke(path, durationMs, onDone);
-    }
-
-    /** Dispatches a gentle finger swipe/scroll gesture via AccessibilityService */
-    public boolean performSwipe(float x1, float y1, float x2, float y2, long durationMs, final Runnable onDone) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return false;
-        }
-        Path path = new Path();
-        path.moveTo(x1, y1);
-        path.quadTo((x1 + x2) * 0.5f + 4f, (y1 + y2) * 0.5f, x2, y2);
-        return dispatchSingleStroke(path, Math.max(80, durationMs), onDone);
-    }
-
-    private boolean dispatchSingleStroke(Path path, long durationMs, final Runnable onDone) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return false;
-        }
         GestureDescription.StrokeDescription stroke =
-                new GestureDescription.StrokeDescription(path, 0, durationMs);
+                new GestureDescription.StrokeDescription(path, 0, 45);
         GestureDescription gesture = new GestureDescription.Builder()
                 .addStroke(stroke)
                 .build();
@@ -117,6 +99,53 @@ public class AutoClickService extends AccessibilityService {
                 if (onDone != null) mainHandler.post(onDone);
             }
         }, mainHandler);
+    }
+
+    /** Flashes a brief non-touchable ring at (screenX, screenY) in TYPE_ACCESSIBILITY_OVERLAY */
+    private void showTapIndicator(final int screenX, final int screenY) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1 || windowManager == null) return;
+        mainHandler.post(() -> {
+            try {
+                final float density = getResources().getDisplayMetrics().density;
+                final int sizePx = Math.round(36f * density);
+                final View dot = new View(AutoClickService.this) {
+                    private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    private final Paint pStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    {
+                        pFill.setColor(Color.argb(90, 0, 230, 118));
+                        pFill.setStyle(Paint.Style.FILL);
+                        pStroke.setColor(Color.rgb(0, 230, 118));
+                        pStroke.setStyle(Paint.Style.STROKE);
+                        pStroke.setStrokeWidth(2.5f * density);
+                    }
+                    @Override
+                    protected void onDraw(Canvas canvas) {
+                        float r = getWidth() * 0.42f;
+                        canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, r, pFill);
+                        canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, r, pStroke);
+                    }
+                };
+
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        sizePx, sizePx,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.x = screenX - sizePx / 2;
+                lp.y = screenY - sizePx / 2;
+
+                windowManager.addView(dot, lp);
+                mainHandler.postDelayed(() -> {
+                    try {
+                        windowManager.removeView(dot);
+                    } catch (Exception ignored) {}
+                }, 450);
+            } catch (Exception ignored) {}
+        });
     }
 
     /**
@@ -154,7 +183,6 @@ public class AutoClickService extends AccessibilityService {
                 boolean isCheckboxNode = cls.contains("CheckBox") || node.isCheckable();
                 if (isCheckboxNode && r.width() < 260 * density && r.height() < 160 * density) {
                     checkboxHit = new float[]{r.centerX(), r.centerY()};
-                    // Prefer the checkbox node immediately; clean up remaining nodes and return
                     node.recycle();
                     break;
                 }
@@ -162,10 +190,8 @@ public class AutoClickService extends AccessibilityService {
                 if (labelHit == null && (txt.contains("verify you are human")
                         || desc.contains("verify you are human"))) {
                     if (r.width() > 180 * density) {
-                        // Whole widget row: checkbox sits ~28dp inside left edge
                         labelHit = new float[]{r.left + 28f * density, r.centerY()};
                     } else {
-                        // Label only: checkbox sits ~24dp to the left of text
                         float cx = Math.max(webViewScreenBounds.left + 20f * density, r.left - 24f * density);
                         labelHit = new float[]{cx, r.centerY()};
                     }
