@@ -214,6 +214,10 @@ public class MainActivity extends AppCompatActivity {
         currentSpoofJs =
             "(function(){" +
             "try{" +
+            "var _locP=(location.pathname||'').toLowerCase(),_locH=(location.hostname||'').toLowerCase(),_docT=(document.title||'').toLowerCase(),_bodyT=(document.body&&document.body.innerText)?document.body.innerText.toLowerCase():'';" +
+            "var _isCf=_locP.indexOf('/cdn-cgi/')!==-1||_locH.indexOf('cloudflare.com')!==-1||_docT.indexOf('just a moment')!==-1||_bodyT.indexOf('performing security verification')!==-1||!!document.querySelector('#challenge-form,#turnstile-wrapper,script[src*=\"/cdn-cgi/challenge-platform/\"]');" +
+            // Leave Cloudflare challenge pages 100% untampered (no Function.toString/WebGL/Canvas/Chrome hooks)
+            "if(_isCf)return;" +
             "if(window.__fp_applied)return;" +
             "window.__fp_applied=true;" +
             "var _nativeMap=typeof WeakMap!=='undefined'?new WeakMap():null;" +
@@ -231,10 +235,6 @@ public class MainActivity extends AppCompatActivity {
             "csi:function(){return{startE:Date.now(),onloadT:Date.now(),pageT:0,tran:15};}," +
             "app:{isInstalled:false,getDetails:function(){},getIsInstalled:function(){},installState:function(){},runningState:function(){return 'cannot_run';}},tabs:{}" +
             "};}" +
-            "var _locP=(location.pathname||'').toLowerCase(),_locH=(location.hostname||'').toLowerCase(),_docT=(document.title||'').toLowerCase(),_bodyT=(document.body&&document.body.innerText)?document.body.innerText.toLowerCase():'';" +
-            "var _isCf=_locP.indexOf('/cdn-cgi/')!==-1||_locH.indexOf('cloudflare.com')!==-1||_docT.indexOf('just a moment')!==-1||_bodyT.indexOf('performing security verification')!==-1||!!document.querySelector('#challenge-form,#turnstile-wrapper,script[src*=\"/cdn-cgi/challenge-platform/\"]');" +
-            // Only apply hardware/Canvas/WebGL/window.open overrides off Cloudflare challenge pages (preserves CF integrity checks)
-            "if(!_isCf){" +
             "try{Object.defineProperty(navigator,'hardwareConcurrency',{get:_maskFn(function(){return " + p.cores + ";},'get hardwareConcurrency'),configurable:true});}catch(e){}" +
             "try{Object.defineProperty(navigator,'deviceMemory',{get:_maskFn(function(){return " + p.memGb + ";},'get deviceMemory'),configurable:true});}catch(e){}" +
             "try{Object.defineProperty(navigator,'maxTouchPoints',{get:_maskFn(function(){return " + touchPts + ";},'get maxTouchPoints'),configurable:true});}catch(e){}" +
@@ -251,7 +251,6 @@ public class MainActivity extends AppCompatActivity {
             "try{" +
             "if(window.AudioBuffer&&AudioBuffer.prototype.getChannelData){var _acd=AudioBuffer.prototype.getChannelData;AudioBuffer.prototype.getChannelData=_maskFn(function(){var r=_acd.apply(this,arguments);try{if(r&&r.length>0&&!this.__fpDone){this.__fpDone=true;r[0]=r[0]+" + audioDelta + ";}}catch(e){}return r;},'getChannelData');}" +
             "}catch(e){}" +
-            "}" +
             "}catch(ex){}" +
             "})();";
     }
@@ -1347,10 +1346,21 @@ public class MainActivity extends AppCompatActivity {
     private boolean tsSolving = false;
     private int tsGen = 0;
     private boolean promptedAccessibilitySettings = false;
+    private boolean waitingA11yResume = false;
 
     private void cancelTurnstileAutoClick() {
         tsSolving = false;
         tsGen++;
+    }
+
+    private void openAccessibilitySettings() {
+        waitingA11yResume = true;
+        Toast.makeText(MainActivity.this,
+                "Enable 'Lite Auto Click' in Accessibility Services",
+                Toast.LENGTH_LONG).show();
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (Exception ignored) {}
     }
 
     /** Auto-enables AutoClickService via root `settings` if rooted; otherwise prompts once if needed */
@@ -1380,12 +1390,7 @@ public class MainActivity extends AppCompatActivity {
             mainHandler.postDelayed(() -> {
                 if (openSettingsFallback && !AutoClickService.isConnected() && !promptedAccessibilitySettings) {
                     promptedAccessibilitySettings = true;
-                    Toast.makeText(MainActivity.this,
-                            "Enable 'Lite Auto Click' in Accessibility Services",
-                            Toast.LENGTH_LONG).show();
-                    try {
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                    } catch (Exception ignored) {}
+                    openAccessibilitySettings();
                 }
             }, 600);
         }).start();
@@ -1400,65 +1405,34 @@ public class MainActivity extends AppCompatActivity {
         }
         tvStatus.setTextColor(Color.parseColor("#00BCD4"));
         tvStatus.setText("AutoClick: waiting for Turnstile...");
-        int initialDelay = 3100 + RANDOM.nextInt(800);
+        int initialDelay = 3000 + RANDOM.nextInt(700);
         mainHandler.postDelayed(() -> findAndClickTurnstile(0, gen), initialDelay);
     }
 
-    /** Fallback kernel-level tap via root shell when AccessibilityService isn't connected yet */
-    private void rootTapAt(int screenX, int screenY, Runnable onDone) {
-        new Thread(() -> {
-            try {
-                String cmd = "input tap " + screenX + " " + screenY;
-                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
-                p.waitFor();
-            } catch (Exception ignored) {}
-            mainHandler.post(onDone);
-        }).start();
-    }
-
-    /** PlayStore Auto-Clicker dispatch: human micro-scroll then AccessibilityService.dispatchGesture() */
+    /** Exact PlayStore Auto-Clicker dispatch: AccessibilityService.dispatchGesture() only */
     private void performAutoClickAt(final int screenX, final int screenY, final int strategy, final int attempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
 
         final AutoClickService svc = AutoClickService.getInstance();
         if (svc != null) {
-            Runnable doTap = () -> {
-                if (gen != tsGen || !tsSolving) return;
-                boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
-                    if (gen != tsGen) return;
-                    tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                    tvStatus.setText("AutoClick(s" + strategy + ") #" + (attempt + 1) + " waiting...");
-                    mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
-                });
-                if (!dispatched) {
-                    mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2000);
-                }
-            };
-
-            // Before first attempt, perform natural finger micro-scroll above widget so Turnstile logs human touch history
-            if (attempt == 0) {
-                float sx = Math.max(80f, screenX + 90f);
-                float sy = Math.max(200f, screenY - 120f);
+            boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
+                if (gen != tsGen) return;
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("AutoClick(s" + strategy + "): human scroll...");
-                boolean swiped = svc.performSwipe(sx, sy, sx - 6f, sy + 28f, 240, () -> {
-                    int pauseMs = 550 + RANDOM.nextInt(350);
-                    mainHandler.postDelayed(doTap, pauseMs);
-                });
-                if (swiped) return;
+                tvStatus.setText("A11yTap(s" + strategy + ") #" + (attempt + 1) + " waiting...");
+                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
+            });
+            if (!dispatched) {
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2000);
             }
-            doTap.run();
             return;
         }
 
-        // Accessibility not connected yet — prompt once & use root input tap fallback
-        ensureAccessibilityServiceEnabled(attempt == 1);
-        rootTapAt(screenX, screenY, () -> {
-            if (gen != tsGen) return;
-            tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-            tvStatus.setText("RootTap(s" + strategy + ") #" + (attempt + 1) + " waiting...");
-            mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
-        });
+        // Accessibility Service is NOT connected — do NOT silently fall back to synthetic RootTap
+        tsSolving = false;
+        waitingA11yResume = true;
+        tvStatus.setTextColor(Color.parseColor("#FFA500"));
+        tvStatus.setText("Tap here: Enable 'Lite Auto Click'");
+        ensureAccessibilityServiceEnabled(true);
     }
 
     private void findAndClickTurnstile(final int attempt, final int gen) {
@@ -1526,8 +1500,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void pollTurnstileToken(final int poll, final int clickAttempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
-        if (poll >= 14) {
-            // 14s without navigation or token — retry click
+        if (poll >= 15) {
+            // 15s without navigation or token — retry click
             mainHandler.postDelayed(() -> findAndClickTurnstile(clickAttempt + 1, gen), 300);
             return;
         }
@@ -1606,6 +1580,11 @@ public class MainActivity extends AppCompatActivity {
         btnReload = findViewById(R.id.btn_reload);
 
         tvStatus = findViewById(R.id.tv_status);
+        tvStatus.setOnClickListener(v -> {
+            if (!AutoClickService.isConnected()) {
+                openAccessibilitySettings();
+            }
+        });
 
         tvIp = findViewById(R.id.tv_ip);
 
@@ -2627,6 +2606,26 @@ public class MainActivity extends AppCompatActivity {
             tvStatus.setText("Loading Shortener...");
 
             webView.loadUrl(TARGET_URL);
+
+        }
+
+    }
+
+
+
+    @Override
+
+    protected void onResume() {
+
+        super.onResume();
+
+        if (waitingA11yResume && AutoClickService.isConnected()) {
+
+            waitingA11yResume = false;
+
+            cancelTurnstileAutoClick();
+
+            scheduleTurnstileAutoClick();
 
         }
 
