@@ -181,6 +181,14 @@ public class MainActivity extends AppCompatActivity {
         return "131.0.6778.135";
     }
 
+    private String getRealWebViewCleanUa() {
+        try {
+            String baseUa = WebSettings.getDefaultUserAgent(this);
+            return baseUa.replace("; wv", "").replaceAll("Version/\\d+\\.\\d+\\s*", "").replaceAll("\\s{2,}", " ").trim();
+        } catch (Exception ignored) {}
+        return DEVICE_PROFILES[0].ua;
+    }
+
     private void rotateDeviceProfile() {
         int nextIdx = RANDOM.nextInt(DEVICE_PROFILES.length);
         if (DEVICE_PROFILES.length > 1 && nextIdx == lastProfileIdx) {
@@ -190,19 +198,12 @@ public class MainActivity extends AppCompatActivity {
         DeviceProfile p = DEVICE_PROFILES[nextIdx];
         activeProfile = p;
 
-        // Keep UA Chrome version synced with actual installed WebView binary (matches HTTP Sec-CH-UA)
+        // Use real device cleanUa (no '; wv') so HTTP User-Agent, Sec-CH-UA, userAgentData, and GPU match 100% on Cloudflare
+        activeUa = getRealWebViewCleanUa();
         String realVer = getRealWebViewChromeVersion();
         String majorVer = realVer.contains(".") ? realVer.substring(0, realVer.indexOf('.')) : "131";
-        String syncedUa = p.ua.replaceFirst("Chrome/\\d+\\.\\d+\\.\\d+\\.\\d+", "Chrome/" + realVer);
-        activeUa = syncedUa;
-
-        // Parse model & Android version from UA for consistent userAgentData
-        String androidVer = syncedUa.contains("Android 13") ? "13.0.0" : "14.0.0";
-        String model = "Pixel 8 Pro";
-        try {
-            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("Android \\d+; ([^)]+)\\)").matcher(syncedUa);
-            if (mm.find()) model = mm.group(1).replace("'", "");
-        } catch (Exception ignored) {}
+        String androidVer = activeUa.contains("Android 13") ? "13.0.0" : "14.0.0";
+        String model = android.os.Build.MODEL != null ? android.os.Build.MODEL.replace("'", "") : "K";
 
         int canvasXor = 1 + RANDOM.nextInt(250);
         int canvasCh = RANDOM.nextInt(3);
@@ -1354,6 +1355,7 @@ public class MainActivity extends AppCompatActivity {
     private int tsGen = 0;
     private boolean promptedAccessibilitySettings = false;
     private boolean waitingA11yResume = false;
+    private final HardwareTouch hardwareTouch = new HardwareTouch();
 
     private void cancelTurnstileAutoClick() {
         tsSolving = false;
@@ -1416,30 +1418,45 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.postDelayed(() -> findAndClickTurnstile(0, gen), initialDelay);
     }
 
-    /** Exact PlayStore Auto-Clicker dispatch: AccessibilityService.dispatchGesture() only */
+    /** Hardware evdev touchscreen tap (root) first; AccessibilityService.dispatchGesture() fallback */
     private void performAutoClickAt(final int screenX, final int screenY, final int strategy, final int attempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
 
         final AutoClickService svc = AutoClickService.getInstance();
         if (svc != null) {
-            boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
-                if (gen != tsGen) return;
-                tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("A11yTap(s" + strategy + ") " + screenX + "," + screenY);
-                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
-            });
-            if (!dispatched) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2000);
-            }
-            return;
+            svc.showTapIndicator(screenX, screenY);
         }
 
-        // Accessibility Service is NOT connected — do NOT silently fall back to synthetic RootTap
-        tsSolving = false;
-        waitingA11yResume = true;
-        tvStatus.setTextColor(Color.parseColor("#FFA500"));
-        tvStatus.setText("Tap here: Enable 'Lite Auto Click'");
-        ensureAccessibilityServiceEnabled(true);
+        new Thread(() -> {
+            boolean hwOk = hardwareTouch.tapScreen(MainActivity.this, screenX, screenY);
+            mainHandler.post(() -> {
+                if (gen != tsGen || !tsSolving) return;
+                if (hwOk) {
+                    tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+                    tvStatus.setText("HwTap(s" + strategy + ") " + screenX + "," + screenY);
+                    mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2400);
+                    return;
+                }
+                if (svc != null) {
+                    boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
+                        if (gen != tsGen) return;
+                        tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+                        tvStatus.setText("A11yTap(s" + strategy + ") " + screenX + "," + screenY);
+                        mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2400);
+                    });
+                    if (!dispatched) {
+                        mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2000);
+                    }
+                    return;
+                }
+
+                tsSolving = false;
+                waitingA11yResume = true;
+                tvStatus.setTextColor(Color.parseColor("#FFA500"));
+                tvStatus.setText("Tap here: Enable 'Lite Auto Click'");
+                ensureAccessibilityServiceEnabled(true);
+            });
+        }).start();
     }
 
     private void findAndClickTurnstile(final int attempt, final int gen) {
@@ -1451,57 +1468,67 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        // Priority 0: Accessibility tree (pierces closed Shadow DOM & cross-origin iframes directly)
         final int[] wvLoc = new int[2];
         webView.getLocationOnScreen(wvLoc);
-        Rect wvRect = new Rect(wvLoc[0], wvLoc[1],
+        final Rect wvRect = new Rect(wvLoc[0], wvLoc[1],
                 wvLoc[0] + webView.getWidth(), wvLoc[1] + webView.getHeight());
-        float density = getResources().getDisplayMetrics().density;
+        final float density = getResources().getDisplayMetrics().density;
+        final AutoClickService svc = AutoClickService.getInstance();
 
-        AutoClickService svc = AutoClickService.getInstance();
-        if (svc != null) {
-            float[] a11yHit = svc.findTurnstileCheckboxCenter(wvRect, density);
-            if (a11yHit != null && a11yHit.length == 2) {
-                performAutoClickAt(Math.round(a11yHit[0]), Math.round(a11yHit[1]), 0, attempt, gen);
-                return;
-            }
-        }
-
-        // Fallback: JS light-DOM locator using exact viewport-to-WebView pixel ratio (fixes density*scale double-mult bug)
+        // Prefer exact JS DOM widget box (s1/s2/s3) for dead-center hit; fall back to A11y tree (s0) before s4-s6
         webView.evaluateJavascript(JS_FIND_TURNSTILE_GLOBAL, result -> {
             if (gen != tsGen || !tsSolving) return;
-            if (result == null || result.equals("null") || result.equals("\"none\"")) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2200);
-                return;
-            }
             try {
-                String json = result.replaceAll("^\"|\"$", "").replace("\\\"", "\"").replace("\\'", "'");
-                org.json.JSONObject obj = new org.json.JSONObject(json);
-                float cssX = (float) obj.getDouble("x");
-                float cssY = (float) obj.getDouble("y");
-                float cssW = (float) obj.getDouble("w");
-                float cssH = (float) obj.getDouble("h");
-                float vw = (float) obj.optDouble("vw", 360.0);
-                float vh = (float) obj.optDouble("vh", 750.0);
-                int strategy = obj.optInt("m", 0);
+                if (result != null && !result.equals("null") && !result.equals("\"none\"")) {
+                    String json = result.replaceAll("^\"|\"$", "").replace("\\\"", "\"").replace("\\'", "'");
+                    org.json.JSONObject obj = new org.json.JSONObject(json);
+                    float cssX = (float) obj.getDouble("x");
+                    float cssY = (float) obj.getDouble("y");
+                    float cssW = (float) obj.getDouble("w");
+                    float cssH = (float) obj.getDouble("h");
+                    float vw = (float) obj.optDouble("vw", 360.0);
+                    float vh = (float) obj.optDouble("vh", 750.0);
+                    int strategy = obj.optInt("m", 0);
 
-                // Exact CSS-to-physical pixel ratio (immune to WebView scale/density mismatch)
-                int wvW = webView.getWidth();
-                int wvH = webView.getHeight();
-                float scaleX = (wvW > 0 && vw > 0) ? ((float) wvW / vw) : density;
-                float scaleY = (wvH > 0 && vh > 0) ? ((float) wvH / vh) : density;
+                    if (strategy <= 3) {
+                        int wvW = webView.getWidth();
+                        int wvH = webView.getHeight();
+                        float scaleX = (wvW > 0 && vw > 0) ? ((float) wvW / vw) : density;
+                        float scaleY = (wvH > 0 && vh > 0) ? ((float) wvH / vh) : density;
+                        int screenTapX = wvLoc[0] + Math.round((cssX + 30.0f) * scaleX);
+                        int screenTapY = wvLoc[1] + Math.round((cssY + cssH * 0.5f) * scaleY);
+                        performAutoClickAt(screenTapX, screenTapY, strategy, attempt, gen);
+                        return;
+                    }
 
-                // Checkbox center: 29 CSS px from left edge of Turnstile box, vertically centered
-                float clickCssX = (strategy == 4) ? (cssX + cssW * 0.5f) : (cssX + 29.0f);
-                float clickCssY = cssY + cssH * 0.5f;
+                    if (svc != null) {
+                        float[] a11yHit = svc.findTurnstileCheckboxCenter(wvRect, density);
+                        if (a11yHit != null && a11yHit.length == 2 && a11yHit[0] >= wvLoc[0] + 34f * density) {
+                            performAutoClickAt(Math.round(a11yHit[0]), Math.round(a11yHit[1]), 0, attempt, gen);
+                            return;
+                        }
+                    }
 
-                int screenTapX = wvLoc[0] + Math.round(clickCssX * scaleX);
-                int screenTapY = wvLoc[1] + Math.round(clickCssY * scaleY);
+                    int wvW = webView.getWidth();
+                    int wvH = webView.getHeight();
+                    float scaleX = (wvW > 0 && vw > 0) ? ((float) wvW / vw) : density;
+                    float scaleY = (wvH > 0 && vh > 0) ? ((float) wvH / vh) : density;
+                    float clickCssX = (strategy == 4) ? (cssX + cssW * 0.5f) : (cssX + 30.0f);
+                    int screenTapX = wvLoc[0] + Math.round(clickCssX * scaleX);
+                    int screenTapY = wvLoc[1] + Math.round((cssY + cssH * 0.5f) * scaleY);
+                    performAutoClickAt(screenTapX, screenTapY, strategy, attempt, gen);
+                    return;
+                }
+            } catch (Exception ignored) {}
 
-                performAutoClickAt(screenTapX, screenTapY, strategy, attempt, gen);
-            } catch (Exception e) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2200);
+            if (svc != null) {
+                float[] a11yHit = svc.findTurnstileCheckboxCenter(wvRect, density);
+                if (a11yHit != null && a11yHit.length == 2) {
+                    performAutoClickAt(Math.round(a11yHit[0]), Math.round(a11yHit[1]), 0, attempt, gen);
+                    return;
+                }
             }
+            mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2200);
         });
     }
 
@@ -1579,6 +1606,7 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_main);
         ensureAccessibilityServiceEnabled(false);
+        new Thread(hardwareTouch::discoverIfNeeded).start();
 
 
 
@@ -1715,7 +1743,7 @@ public class MainActivity extends AppCompatActivity {
 
                     view.evaluateJavascript(currentSpoofJs, null);
 
-                    if (!curUrl.contains("/cdn-cgi/") && !curUrl.contains("challenges.cloudflare.com")) {
+                    if (!tsSolving && !curUrl.contains("/cdn-cgi/") && !curUrl.contains("challenges.cloudflare.com")) {
 
                         injectLiteScript(view);
 
