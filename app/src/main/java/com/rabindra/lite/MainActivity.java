@@ -1308,6 +1308,18 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.postDelayed(() -> findAndClickTurnstile(0), 2800);
     }
 
+    /** Kernel-level tap via root shell — evdev injection, undetectable by CF JavaScript */
+    private void rootTapAt(int screenX, int screenY, Runnable onDone) {
+        new Thread(() -> {
+            try {
+                String cmd = "input tap " + screenX + " " + screenY;
+                Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                p.waitFor();
+            } catch (Exception ignored) {}
+            mainHandler.post(onDone);
+        }).start();
+    }
+
     /** Dispatch a realistic finger tap — includes pressure, touchMajor, TOOL_TYPE_FINGER */
     private void dispatchFingerTap(float x, float y) {
         long now = android.os.SystemClock.uptimeMillis();
@@ -1446,16 +1458,26 @@ public class MainActivity extends AppCompatActivity {
                 float touchX = clickCssX * density * scale;
                 float touchY = clickCssY * density * scale;
 
-                // Pre-click scroll (human browsing) → then realistic finger tap
+                // Screen-absolute coordinates for root input tap
+                int[] wvLoc = new int[2];
+                webView.getLocationOnScreen(wvLoc);
+                final int screenTapX = wvLoc[0] + (int) touchX;
+                final int screenTapY = wvLoc[1] + (int) touchY;
+
+                // Pre-click scroll (human browsing) → root kernel tap → poll
                 final float finalTouchX = touchX;
                 final float finalTouchY = touchY;
                 final int finalStrategy = strategy;
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
                 tvStatus.setText("Turnstile: s" + strategy + " — pre-click...");
                 dispatchPreClickScroll(touchX, touchY, () -> {
-                    dispatchFingerTap(finalTouchX, finalTouchY);
-                    tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + finalStrategy + ") polling...");
-                    mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1800);
+                    // 1. Root input tap (kernel-level, undetectable by CF)
+                    rootTapAt(screenTapX, screenTapY, () -> {
+                        // 2. Also dispatch via WebView as belt-and-suspenders
+                        dispatchFingerTap(finalTouchX, finalTouchY);
+                        tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + finalStrategy + ") polling...");
+                        mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1800);
+                    });
                 });
 
             } catch (Exception e) {
