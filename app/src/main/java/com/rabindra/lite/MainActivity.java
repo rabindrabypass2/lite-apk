@@ -12,6 +12,8 @@ import android.graphics.Bitmap;
 
 import android.graphics.Color;
 
+import android.graphics.Rect;
+
 import android.net.http.SslError;
 
 import android.os.Bundle;
@@ -21,6 +23,10 @@ import android.os.Handler;
 import android.os.Looper;
 
 import android.os.PowerManager;
+
+import android.provider.Settings;
+
+import android.text.TextUtils;
 
 import android.view.View;
 
@@ -238,6 +244,10 @@ public class MainActivity extends AppCompatActivity {
         "            if (t.indexOf('just a moment') !== -1 || t.indexOf('attention required') !== -1) return true;\n" +
 
         "            if (document.querySelector('#challenge-form, #turnstile-wrapper, [name=\"cf-turnstile-response\"], script[src*=\"/cdn-cgi/challenge-platform/\"]')) return true;\n" +
+
+        "            var bt = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : '';\n" +
+
+        "            if (bt.indexOf('performing security verification') !== -1 || bt.indexOf('protect against malicious bots') !== -1) return true;\n" +
 
         "        } catch(e){}\n" +
 
@@ -1237,55 +1247,42 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-    // ── FlareSolverr-style Turnstile auto-click ────────────────────────────────
-
-    private static final String JS_FIND_TURNSTILE =
-        "(function(){" +
-        "try{" +
-        "var iframes=document.querySelectorAll('iframe');" +
-        "for(var i=0;i<iframes.length;i++){" +
-        "var s=iframes[i].src||'';" +
-        "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('cdn-cgi/challenge')!==-1){" +
-        "var r=iframes[i].getBoundingClientRect();" +
-        "return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height});" +
-        "}}" +
-        "}catch(e){}" +
-        "return 'none';" +
-        "})()";
+    // ── PlayStore Auto-Clicker style Turnstile auto-click (AccessibilityService) ──
 
     private static final String JS_FIND_TURNSTILE_GLOBAL =
         "(function(){" +
         "try{" +
-        // Strategy 1: iframe with CF challenge src (any pattern)
+        "var vh=window.innerHeight||750,vw=window.innerWidth||360;" +
+        // Strategy 1: CF/Turnstile iframe in light DOM
         "var iframes=document.querySelectorAll('iframe');" +
         "for(var i=0;i<iframes.length;i++){" +
         "var s=iframes[i].src||'';" +
         "if(s.indexOf('challenges.cloudflare.com')!==-1||s.indexOf('/cdn-cgi/')!==-1||s.indexOf('turnstile')!==-1||s.indexOf('cloudflare')!==-1){" +
         "var r=iframes[i].getBoundingClientRect();" +
-        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:1});" +
+        "if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:1,vw:vw,vh:vh});" +
         "}}" +
-        // Strategy 2: ANY visible iframe above the fold
+        // Strategy 2: Any visible iframe inside viewport
         "for(var i=0;i<iframes.length;i++){" +
         "var r=iframes[i].getBoundingClientRect();" +
-        "if(r.width>50&&r.height>20&&r.top>50&&r.top<800)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:2});" +
+        "if(r.width>50&&r.height>20&&r.top>30&&r.top<vh)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:2,vw:vw,vh:vh});" +
         "}" +
-        // Strategy 3: CF challenge-specific DOM elements
-        "var el=document.querySelector('.cf-turnstile,[data-sitekey],#challenge-stage,.ctp-checkbox-label,.challenge-form,.challenge-cta');" +
-        "if(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:3});}" +
-        // Strategy 4: checkbox input element
+        // Strategy 3: CF challenge DOM containers
+        "var el=document.querySelector('.cf-turnstile,#turnstile-wrapper,[data-sitekey],#challenge-stage,.ctp-checkbox-label,.challenge-form,.challenge-cta');" +
+        "if(el){var r=el.getBoundingClientRect();if(r.width>0&&r.height>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:3,vw:vw,vh:vh});}" +
+        // Strategy 4: Checkbox input element
         "var cb=document.querySelector('input[type=\"checkbox\"]');" +
-        "if(cb){var r=cb.getBoundingClientRect();if(r.width>0||r.height>0)return JSON.stringify({x:r.left,y:r.top,w:Math.max(r.width,32),h:Math.max(r.height,32),m:4});}" +
-        // Strategy 5: element containing 'human' text
-        "var all=document.querySelectorAll('div,label,span');" +
-        "for(var i=0;i<all.length;i++){" +
-        "if((all[i].innerText||'').toLowerCase().indexOf('human')!==-1){" +
-        "var r=all[i].getBoundingClientRect();" +
-        "if(r.width>50&&r.height>20&&r.top>0)return JSON.stringify({x:r.left,y:r.top,w:r.width,h:r.height,m:5});}" +
-        "}" +
-        // Strategy 6: positional fallback — CF challenge widget is ~58-62% down the viewport
-        "var vh=window.innerHeight||700;" +
-        "var vw=window.innerWidth||360;" +
-        "return JSON.stringify({x:10,y:Math.round(vh*0.59),w:Math.round(vw*0.6),h:65,m:6});" +
+        "if(cb){var r=cb.getBoundingClientRect();if(r.width>0||r.height>0)return JSON.stringify({x:r.left,y:r.top,w:Math.max(r.width,32),h:Math.max(r.height,32),m:4,vw:vw,vh:vh});}" +
+        // Strategy 5: Light-DOM text anchor — CF Turnstile sits ~24-32px directly below "not a bot." / "malicious bots" paragraph
+        "var els=document.querySelectorAll('p,div,span');" +
+        "for(var i=els.length-1;i>=0;i--){" +
+        "var txt=(els[i].innerText||'').toLowerCase();" +
+        "if(txt.indexOf('not a bot')!==-1||txt.indexOf('malicious bots')!==-1||txt.indexOf('security service')!==-1){" +
+        "var r=els[i].getBoundingClientRect();" +
+        "if(r.width>100&&r.height>10&&r.height<250&&r.bottom>0&&r.bottom<vh-80){" +
+        "return JSON.stringify({x:r.left,y:r.bottom+26,w:Math.min(300,r.width),h:65,m:5,vw:vw,vh:vh});" +
+        "}}}" +
+        // Strategy 6: Positional fallback calibrated for mobile viewport (~42% down)
+        "return JSON.stringify({x:Math.round(vw*0.04),y:Math.round(vh*0.42),w:Math.round(vw*0.8),h:65,m:6,vw:vw,vh:vh});" +
         "}catch(e){}" +
         "return 'none';" +
         "})()";
@@ -1299,16 +1296,65 @@ public class MainActivity extends AppCompatActivity {
         "})()";
 
     private boolean tsSolving = false;
+    private int tsGen = 0;
+    private boolean promptedAccessibilitySettings = false;
+
+    private void cancelTurnstileAutoClick() {
+        tsSolving = false;
+        tsGen++;
+    }
+
+    /** Auto-enables AutoClickService via root `settings` if rooted; otherwise prompts once if needed */
+    private void ensureAccessibilityServiceEnabled(boolean openSettingsFallback) {
+        if (AutoClickService.isConnected()) return;
+        new Thread(() -> {
+            try {
+                String comp = getPackageName() + "/" + AutoClickService.class.getName();
+                Process p1 = Runtime.getRuntime().exec(new String[]{
+                        "su", "-c", "settings get secure enabled_accessibility_services"
+                });
+                BufferedReader br = new BufferedReader(new InputStreamReader(p1.getInputStream()));
+                String cur = br.readLine();
+                p1.waitFor();
+                if (cur == null || cur.trim().equals("null")) cur = "";
+                cur = cur.trim();
+                if (!cur.contains(comp)) {
+                    String next = cur.isEmpty() ? comp : (cur + ":" + comp);
+                    Process p2 = Runtime.getRuntime().exec(new String[]{
+                            "su", "-c",
+                            "settings put secure enabled_accessibility_services '" + next + "' && settings put secure accessibility_enabled 1"
+                    });
+                    p2.waitFor();
+                }
+            } catch (Exception ignored) {}
+
+            mainHandler.postDelayed(() -> {
+                if (openSettingsFallback && !AutoClickService.isConnected() && !promptedAccessibilitySettings) {
+                    promptedAccessibilitySettings = true;
+                    Toast.makeText(MainActivity.this,
+                            "Enable 'Lite Auto Click' in Accessibility Services",
+                            Toast.LENGTH_LONG).show();
+                    try {
+                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (Exception ignored) {}
+                }
+            }, 600);
+        }).start();
+    }
 
     private void scheduleTurnstileAutoClick() {
         if (tsSolving) return;
         tsSolving = true;
+        final int gen = tsGen;
+        if (!AutoClickService.isConnected()) {
+            ensureAccessibilityServiceEnabled(false);
+        }
         tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-        tvStatus.setText("Turnstile: detecting...");
-        mainHandler.postDelayed(() -> findAndClickTurnstile(0), 2800);
+        tvStatus.setText("AutoClick: waiting for Turnstile...");
+        mainHandler.postDelayed(() -> findAndClickTurnstile(0, gen), 2400);
     }
 
-    /** Kernel-level tap via root shell — evdev injection, undetectable by CF JavaScript */
+    /** Fallback kernel-level tap via root shell when AccessibilityService isn't connected yet */
     private void rootTapAt(int screenX, int screenY, Runnable onDone) {
         new Thread(() -> {
             try {
@@ -1320,122 +1366,61 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
-    /** Dispatch a realistic finger tap — includes pressure, touchMajor, TOOL_TYPE_FINGER */
-    private void dispatchFingerTap(float x, float y) {
-        long now = android.os.SystemClock.uptimeMillis();
+    /** PlayStore Auto-Clicker dispatch: AccessibilityService.dispatchGesture() with root fallback */
+    private void performAutoClickAt(final int screenX, final int screenY, final int strategy, final int attempt, final int gen) {
+        if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
 
-        android.view.MotionEvent.PointerProperties[] pp = new android.view.MotionEvent.PointerProperties[1];
-        pp[0] = new android.view.MotionEvent.PointerProperties();
-        pp[0].id = 0;
-        pp[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+        AutoClickService svc = AutoClickService.getInstance();
+        if (svc != null) {
+            boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
+                if (gen != tsGen) return;
+                tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+                tvStatus.setText("AutoClick(s" + strategy + ") #" + (attempt + 1) + " waiting...");
+                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 1800);
+            });
+            if (dispatched) return;
+        }
 
-        android.view.MotionEvent.PointerCoords[] pc = new android.view.MotionEvent.PointerCoords[1];
-        pc[0] = new android.view.MotionEvent.PointerCoords();
-        pc[0].x = x;
-        pc[0].y = y;
-        pc[0].pressure = 0.78f;
-        pc[0].size = 0.09f;
-        pc[0].touchMajor = 14.0f;
-        pc[0].touchMinor = 12.0f;
-
-        android.view.MotionEvent down = android.view.MotionEvent.obtain(
-                now, now,
-                android.view.MotionEvent.ACTION_DOWN,
-                1, pp, pc,
-                0, 0, 1.0f, 1.0f, 0, 0,
-                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-
-        // Brief move (finger settling)
-        android.view.MotionEvent.PointerCoords[] pc2 = new android.view.MotionEvent.PointerCoords[1];
-        pc2[0] = new android.view.MotionEvent.PointerCoords();
-        pc2[0].x = x + 1.2f;
-        pc2[0].y = y + 0.8f;
-        pc2[0].pressure = 0.82f;
-        pc2[0].size = 0.09f;
-        pc2[0].touchMajor = 15.0f;
-        pc2[0].touchMinor = 13.0f;
-
-        android.view.MotionEvent move = android.view.MotionEvent.obtain(
-                now, now + 55,
-                android.view.MotionEvent.ACTION_MOVE,
-                1, pp, pc2,
-                0, 0, 1.0f, 1.0f, 0, 0,
-                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-
-        android.view.MotionEvent up = android.view.MotionEvent.obtain(
-                now, now + 118,
-                android.view.MotionEvent.ACTION_UP,
-                1, pp, pc,
-                0, 0, 1.0f, 1.0f, 0, 0,
-                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-
-        webView.dispatchTouchEvent(down);
-        webView.dispatchTouchEvent(move);
-        webView.dispatchTouchEvent(up);
-        down.recycle();
-        move.recycle();
-        up.recycle();
+        // Accessibility not connected yet — prompt once & use root input tap fallback
+        ensureAccessibilityServiceEnabled(attempt == 1);
+        rootTapAt(screenX, screenY, () -> {
+            if (gen != tsGen) return;
+            tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+            tvStatus.setText("RootTap(s" + strategy + ") #" + (attempt + 1) + " waiting...");
+            mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 1800);
+        });
     }
 
-    /** Simulate a brief human-like scroll on the page before clicking */
-    private void dispatchPreClickScroll(float nearX, float nearY, Runnable onDone) {
-        // Scroll up a little (20px), then back — simulates page reading
-        long now = android.os.SystemClock.uptimeMillis();
-        float scrollY = nearY - 40;
-        if (scrollY < 10) scrollY = nearY + 40;
-
-        android.view.MotionEvent.PointerProperties[] pp = new android.view.MotionEvent.PointerProperties[1];
-        pp[0] = new android.view.MotionEvent.PointerProperties();
-        pp[0].id = 0;
-        pp[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
-
-        android.view.MotionEvent.PointerCoords[] pcStart = new android.view.MotionEvent.PointerCoords[1];
-        pcStart[0] = new android.view.MotionEvent.PointerCoords();
-        pcStart[0].x = nearX + 60;
-        pcStart[0].y = scrollY;
-        pcStart[0].pressure = 0.6f;
-        pcStart[0].size = 0.08f;
-        pcStart[0].touchMajor = 12.0f;
-        pcStart[0].touchMinor = 11.0f;
-
-        android.view.MotionEvent.PointerCoords[] pcEnd = new android.view.MotionEvent.PointerCoords[1];
-        pcEnd[0] = new android.view.MotionEvent.PointerCoords();
-        pcEnd[0].x = nearX + 60;
-        pcEnd[0].y = scrollY + 30;
-        pcEnd[0].pressure = 0.6f;
-        pcEnd[0].size = 0.08f;
-        pcEnd[0].touchMajor = 12.0f;
-        pcEnd[0].touchMinor = 11.0f;
-
-        android.view.MotionEvent sd = android.view.MotionEvent.obtain(now, now,
-                android.view.MotionEvent.ACTION_DOWN, 1, pp, pcStart,
-                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-        android.view.MotionEvent sm = android.view.MotionEvent.obtain(now, now + 120,
-                android.view.MotionEvent.ACTION_MOVE, 1, pp, pcEnd,
-                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-        android.view.MotionEvent su = android.view.MotionEvent.obtain(now, now + 200,
-                android.view.MotionEvent.ACTION_UP, 1, pp, pcEnd,
-                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
-
-        webView.dispatchTouchEvent(sd);
-        webView.dispatchTouchEvent(sm);
-        webView.dispatchTouchEvent(su);
-        sd.recycle(); sm.recycle(); su.recycle();
-
-        mainHandler.postDelayed(onDone, 600);
-    }
-
-    private void findAndClickTurnstile(final int attempt) {
+    private void findAndClickTurnstile(final int attempt, final int gen) {
+        if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
         if (attempt >= 6) {
             tsSolving = false;
             tvStatus.setTextColor(Color.parseColor("#FFA500"));
-            tvStatus.setText("Turnstile: tap the checkbox manually");
+            tvStatus.setText("Turnstile: tap checkbox manually");
             return;
         }
-        // Increase wait time per attempt to let the widget fully render
+
+        // Priority 0: Accessibility tree (pierces closed Shadow DOM & cross-origin iframes directly)
+        final int[] wvLoc = new int[2];
+        webView.getLocationOnScreen(wvLoc);
+        Rect wvRect = new Rect(wvLoc[0], wvLoc[1],
+                wvLoc[0] + webView.getWidth(), wvLoc[1] + webView.getHeight());
+        float density = getResources().getDisplayMetrics().density;
+
+        AutoClickService svc = AutoClickService.getInstance();
+        if (svc != null) {
+            float[] a11yHit = svc.findTurnstileCheckboxCenter(wvRect, density);
+            if (a11yHit != null && a11yHit.length == 2) {
+                performAutoClickAt(Math.round(a11yHit[0]), Math.round(a11yHit[1]), 0, attempt, gen);
+                return;
+            }
+        }
+
+        // Fallback: JS light-DOM locator using exact viewport-to-WebView pixel ratio (fixes density*scale double-mult bug)
         webView.evaluateJavascript(JS_FIND_TURNSTILE_GLOBAL, result -> {
+            if (gen != tsGen || !tsSolving) return;
             if (result == null || result.equals("null") || result.equals("\"none\"")) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2500);
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2200);
                 return;
             }
             try {
@@ -1445,68 +1430,52 @@ public class MainActivity extends AppCompatActivity {
                 float cssY = (float) obj.getDouble("y");
                 float cssW = (float) obj.getDouble("w");
                 float cssH = (float) obj.getDouble("h");
+                float vw = (float) obj.optDouble("vw", 360.0);
+                float vh = (float) obj.optDouble("vh", 750.0);
                 int strategy = obj.optInt("m", 0);
 
-                // CSS px → WebView view px: multiply by density × zoom
-                float density = getResources().getDisplayMetrics().density;
-                float scale   = webView.getScale();
+                // Exact CSS-to-physical pixel ratio (immune to WebView scale/density mismatch)
+                int wvW = webView.getWidth();
+                int wvH = webView.getHeight();
+                float scaleX = (wvW > 0 && vw > 0) ? ((float) wvW / vw) : density;
+                float scaleY = (wvH > 0 && vh > 0) ? ((float) wvH / vh) : density;
 
-                // Turnstile checkbox: 25px from left edge of widget, vertically centred
-                // For checkbox element (strategy 4): click at centre
-                float clickCssX = (strategy == 4) ? cssX + cssW * 0.5f : cssX + 25.0f;
+                // Checkbox center: 28 CSS px from left edge of Turnstile box, vertically centered
+                float clickCssX = (strategy == 4) ? (cssX + cssW * 0.5f) : (cssX + 28.0f);
                 float clickCssY = cssY + cssH * 0.5f;
-                float touchX = clickCssX * density * scale;
-                float touchY = clickCssY * density * scale;
 
-                // Screen-absolute coordinates for root input tap
-                int[] wvLoc = new int[2];
-                webView.getLocationOnScreen(wvLoc);
-                final int screenTapX = wvLoc[0] + (int) touchX;
-                final int screenTapY = wvLoc[1] + (int) touchY;
+                int screenTapX = wvLoc[0] + Math.round(clickCssX * scaleX);
+                int screenTapY = wvLoc[1] + Math.round(clickCssY * scaleY);
 
-                // Pre-click scroll (human browsing) → root kernel tap → poll
-                final float finalTouchX = touchX;
-                final float finalTouchY = touchY;
-                final int finalStrategy = strategy;
-                tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("Turnstile: s" + strategy + " — pre-click...");
-                dispatchPreClickScroll(touchX, touchY, () -> {
-                    // 1. Root input tap (kernel-level, undetectable by CF)
-                    rootTapAt(screenTapX, screenTapY, () -> {
-                        // 2. Also dispatch via WebView as belt-and-suspenders
-                        dispatchFingerTap(finalTouchX, finalTouchY);
-                        tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + finalStrategy + ") polling...");
-                        mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1800);
-                    });
-                });
-
+                performAutoClickAt(screenTapX, screenTapY, strategy, attempt, gen);
             } catch (Exception e) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2500);
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2200);
             }
         });
     }
 
-    private void pollTurnstileToken(final int poll, final int clickAttempt) {
-        if (poll >= 12) {
-            // 12s without token — retry click
-            mainHandler.postDelayed(() -> findAndClickTurnstile(clickAttempt + 1), 300);
+    private void pollTurnstileToken(final int poll, final int clickAttempt, final int gen) {
+        if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
+        if (poll >= 10) {
+            // 10s without navigation or token — retry click
+            mainHandler.postDelayed(() -> findAndClickTurnstile(clickAttempt + 1, gen), 300);
             return;
         }
         webView.evaluateJavascript(JS_GET_TURNSTILE_TOKEN, token -> {
+            if (gen != tsGen || !tsSolving) return;
             String t = (token != null) ? token.replaceAll("^\"|\"$", "") : "";
             if (!t.isEmpty()) {
                 onTurnstileSolved();
             } else {
-                mainHandler.postDelayed(() -> pollTurnstileToken(poll + 1, clickAttempt), 1000);
+                mainHandler.postDelayed(() -> pollTurnstileToken(poll + 1, clickAttempt, gen), 1000);
             }
         });
     }
 
     private void onTurnstileSolved() {
-        tsSolving = false;
+        cancelTurnstileAutoClick();
         tvStatus.setTextColor(Color.parseColor("#00E676"));
         tvStatus.setText("Turnstile: solved! Submitting...");
-        // Reset flags so handleLiteshortCloudTheme re-runs with token in POST body
         webView.evaluateJavascript(
             "try{window.__ls_cap_notice=false;window.__ls_xhr_done=false;}catch(e){}", null);
         mainHandler.postDelayed(() -> webView.evaluateJavascript(SCRIPT_LITE, null), 400);
@@ -1598,6 +1567,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
 
         setContentView(R.layout.activity_main);
+        ensureAccessibilityServiceEnabled(false);
 
 
 
@@ -1813,6 +1783,9 @@ public class MainActivity extends AppCompatActivity {
 
                 if (url != null && !url.equals("about:blank")) {
 
+                    // New navigation cancels any pending Turnstile tap/poll from previous page
+                    cancelTurnstileAutoClick();
+
                     // Chrome spoof first on every page — CF needs it before its JS runs
                     view.evaluateJavascript(currentSpoofJs, null);
 
@@ -1905,11 +1878,6 @@ public class MainActivity extends AppCompatActivity {
 
 
                 view.evaluateJavascript(SCRIPT_LITE, null);
-
-                // FlareSolverr-style: auto-detect and click Turnstile widget on liteshort pages
-                if (url.contains("liteshort.com")) {
-                    scheduleTurnstileAutoClick();
-                }
 
             }
 
@@ -2390,7 +2358,7 @@ public class MainActivity extends AppCompatActivity {
         if (isRotating) return;
 
         isRotating = true;
-        tsSolving = false;
+        cancelTurnstileAutoClick();
 
         isMediafireTriggering = false;
 
