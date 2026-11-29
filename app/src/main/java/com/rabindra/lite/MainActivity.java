@@ -1437,6 +1437,11 @@ public class MainActivity extends AppCompatActivity {
 
                     tvStatus.setText(status);
 
+                    // JS detected CF interstitial on same-origin page → trigger auto-click
+                    if (status.contains("Cloudflare Check") || status.contains("solving Turnstile")) {
+                        scheduleTurnstileAutoClick();
+                    }
+
                 }
 
             });
@@ -1676,11 +1681,13 @@ public class MainActivity extends AppCompatActivity {
 
                     if (url.contains("/cdn-cgi/") || url.contains("challenges.cloudflare.com")) {
 
-                        tvStatus.setTextColor(Color.parseColor("#FFA500"));
+                        tvStatus.setTextColor(Color.parseColor("#00BCD4"));
 
-                        tvStatus.setText("Cloudflare Check (complete manually)");
+                        tvStatus.setText("CF Turnstile: auto-solving...");
 
                         armWatchdog();
+
+                        scheduleTurnstileAutoClick();
 
                         return;
 
@@ -1734,9 +1741,11 @@ public class MainActivity extends AppCompatActivity {
 
                 if (url.contains("/cdn-cgi/") || url.contains("challenges.cloudflare.com")) {
 
-                    tvStatus.setTextColor(Color.parseColor("#FFA500"));
+                    tvStatus.setTextColor(Color.parseColor("#00BCD4"));
 
-                    tvStatus.setText("Cloudflare Check (complete manually)");
+                    tvStatus.setText("CF Turnstile: auto-solving...");
+
+                    scheduleTurnstileAutoClick();
 
                     return;
 
