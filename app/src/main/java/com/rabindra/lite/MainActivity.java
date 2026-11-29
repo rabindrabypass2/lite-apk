@@ -1308,6 +1308,111 @@ public class MainActivity extends AppCompatActivity {
         mainHandler.postDelayed(() -> findAndClickTurnstile(0), 2800);
     }
 
+    /** Dispatch a realistic finger tap — includes pressure, touchMajor, TOOL_TYPE_FINGER */
+    private void dispatchFingerTap(float x, float y) {
+        long now = android.os.SystemClock.uptimeMillis();
+
+        android.view.MotionEvent.PointerProperties[] pp = new android.view.MotionEvent.PointerProperties[1];
+        pp[0] = new android.view.MotionEvent.PointerProperties();
+        pp[0].id = 0;
+        pp[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+
+        android.view.MotionEvent.PointerCoords[] pc = new android.view.MotionEvent.PointerCoords[1];
+        pc[0] = new android.view.MotionEvent.PointerCoords();
+        pc[0].x = x;
+        pc[0].y = y;
+        pc[0].pressure = 0.78f;
+        pc[0].size = 0.09f;
+        pc[0].touchMajor = 14.0f;
+        pc[0].touchMinor = 12.0f;
+
+        android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                now, now,
+                android.view.MotionEvent.ACTION_DOWN,
+                1, pp, pc,
+                0, 0, 1.0f, 1.0f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+
+        // Brief move (finger settling)
+        android.view.MotionEvent.PointerCoords[] pc2 = new android.view.MotionEvent.PointerCoords[1];
+        pc2[0] = new android.view.MotionEvent.PointerCoords();
+        pc2[0].x = x + 1.2f;
+        pc2[0].y = y + 0.8f;
+        pc2[0].pressure = 0.82f;
+        pc2[0].size = 0.09f;
+        pc2[0].touchMajor = 15.0f;
+        pc2[0].touchMinor = 13.0f;
+
+        android.view.MotionEvent move = android.view.MotionEvent.obtain(
+                now, now + 55,
+                android.view.MotionEvent.ACTION_MOVE,
+                1, pp, pc2,
+                0, 0, 1.0f, 1.0f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+
+        android.view.MotionEvent up = android.view.MotionEvent.obtain(
+                now, now + 118,
+                android.view.MotionEvent.ACTION_UP,
+                1, pp, pc,
+                0, 0, 1.0f, 1.0f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+
+        webView.dispatchTouchEvent(down);
+        webView.dispatchTouchEvent(move);
+        webView.dispatchTouchEvent(up);
+        down.recycle();
+        move.recycle();
+        up.recycle();
+    }
+
+    /** Simulate a brief human-like scroll on the page before clicking */
+    private void dispatchPreClickScroll(float nearX, float nearY, Runnable onDone) {
+        // Scroll up a little (20px), then back — simulates page reading
+        long now = android.os.SystemClock.uptimeMillis();
+        float scrollY = nearY - 40;
+        if (scrollY < 10) scrollY = nearY + 40;
+
+        android.view.MotionEvent.PointerProperties[] pp = new android.view.MotionEvent.PointerProperties[1];
+        pp[0] = new android.view.MotionEvent.PointerProperties();
+        pp[0].id = 0;
+        pp[0].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+
+        android.view.MotionEvent.PointerCoords[] pcStart = new android.view.MotionEvent.PointerCoords[1];
+        pcStart[0] = new android.view.MotionEvent.PointerCoords();
+        pcStart[0].x = nearX + 60;
+        pcStart[0].y = scrollY;
+        pcStart[0].pressure = 0.6f;
+        pcStart[0].size = 0.08f;
+        pcStart[0].touchMajor = 12.0f;
+        pcStart[0].touchMinor = 11.0f;
+
+        android.view.MotionEvent.PointerCoords[] pcEnd = new android.view.MotionEvent.PointerCoords[1];
+        pcEnd[0] = new android.view.MotionEvent.PointerCoords();
+        pcEnd[0].x = nearX + 60;
+        pcEnd[0].y = scrollY + 30;
+        pcEnd[0].pressure = 0.6f;
+        pcEnd[0].size = 0.08f;
+        pcEnd[0].touchMajor = 12.0f;
+        pcEnd[0].touchMinor = 11.0f;
+
+        android.view.MotionEvent sd = android.view.MotionEvent.obtain(now, now,
+                android.view.MotionEvent.ACTION_DOWN, 1, pp, pcStart,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        android.view.MotionEvent sm = android.view.MotionEvent.obtain(now, now + 120,
+                android.view.MotionEvent.ACTION_MOVE, 1, pp, pcEnd,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        android.view.MotionEvent su = android.view.MotionEvent.obtain(now, now + 200,
+                android.view.MotionEvent.ACTION_UP, 1, pp, pcEnd,
+                0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+
+        webView.dispatchTouchEvent(sd);
+        webView.dispatchTouchEvent(sm);
+        webView.dispatchTouchEvent(su);
+        sd.recycle(); sm.recycle(); su.recycle();
+
+        mainHandler.postDelayed(onDone, 600);
+    }
+
     private void findAndClickTurnstile(final int attempt) {
         if (attempt >= 6) {
             tsSolving = false;
@@ -1341,26 +1446,17 @@ public class MainActivity extends AppCompatActivity {
                 float touchX = clickCssX * density * scale;
                 float touchY = clickCssY * density * scale;
 
-                // Human-like: hover → move → down → up
-                long now = android.os.SystemClock.uptimeMillis();
-                android.view.MotionEvent move = android.view.MotionEvent.obtain(
-                        now - 50, now - 50, android.view.MotionEvent.ACTION_DOWN,
-                        touchX + 4, touchY + 3, 0);
-                android.view.MotionEvent down = android.view.MotionEvent.obtain(
-                        now, now, android.view.MotionEvent.ACTION_DOWN, touchX, touchY, 0);
-                android.view.MotionEvent up = android.view.MotionEvent.obtain(
-                        now + 100, now + 100, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
-
-                webView.dispatchTouchEvent(move);
-                webView.dispatchTouchEvent(down);
-                webView.dispatchTouchEvent(up);
-                move.recycle();
-                down.recycle();
-                up.recycle();
-
+                // Pre-click scroll (human browsing) → then realistic finger tap
+                final float finalTouchX = touchX;
+                final float finalTouchY = touchY;
+                final int finalStrategy = strategy;
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + strategy + ") polling...");
-                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1500);
+                tvStatus.setText("Turnstile: s" + strategy + " — pre-click...");
+                dispatchPreClickScroll(touchX, touchY, () -> {
+                    dispatchFingerTap(finalTouchX, finalTouchY);
+                    tvStatus.setText("Turnstile: click #" + (attempt + 1) + " (s" + finalStrategy + ") polling...");
+                    mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1800);
+                });
 
             } catch (Exception e) {
                 mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2500);
