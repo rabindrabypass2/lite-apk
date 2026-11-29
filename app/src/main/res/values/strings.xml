@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Lite</string>
+    <string name="accessibility_service_description">Auto-clicks Cloudflare verification using system accessibility gestures (PlayStore Auto-Clicker method).</string>
 </resources>
 
