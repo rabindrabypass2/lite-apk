@@ -1288,7 +1288,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void findAndClickTurnstile(final int attempt) {
-        if (attempt >= 4) {
+        if (attempt >= 5) {
             tsSolving = false;
             tvStatus.setTextColor(Color.parseColor("#FFA500"));
             tvStatus.setText("Turnstile: tap the checkbox manually");
@@ -1296,7 +1296,7 @@ public class MainActivity extends AppCompatActivity {
         }
         webView.evaluateJavascript(JS_FIND_TURNSTILE_GLOBAL, result -> {
             if (result == null || result.equals("null") || result.equals("\"none\"")) {
-                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 1800);
+                mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1), 2000);
                 return;
             }
             try {
@@ -1307,23 +1307,40 @@ public class MainActivity extends AppCompatActivity {
                 float cssW = (float) obj.getDouble("w");
                 float cssH = (float) obj.getDouble("h");
 
-                float scale = webView.getScale();
-                // Turnstile checkbox is ~24px from iframe left edge, vertically centred
-                float touchX = (cssX + Math.min(24.0f, cssW * 0.1f)) * scale;
-                float touchY = (cssY + cssH / 2.0f) * scale;
+                // CSS px → WebView view px: multiply by density × zoom
+                float density = getResources().getDisplayMetrics().density;
+                float scale   = webView.getScale();
 
+                // Click at left-quarter of widget, vertically centred (Turnstile checkbox area)
+                float clickCssX = cssX + cssW * 0.12f;
+                float clickCssY = cssY + cssH * 0.5f;
+                float touchX = clickCssX * density * scale;
+                float touchY = clickCssY * density * scale;
+
+                // Simulate a brief hover before the tap so Turnstile sees movement
                 long now = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent hover = android.view.MotionEvent.obtain(
+                        now - 80, now - 80, android.view.MotionEvent.ACTION_DOWN,
+                        touchX + 6, touchY + 4, 0);
+                android.view.MotionEvent move = android.view.MotionEvent.obtain(
+                        now - 40, now - 40, android.view.MotionEvent.ACTION_MOVE,
+                        touchX + 2, touchY + 1, 0);
                 android.view.MotionEvent down = android.view.MotionEvent.obtain(
                         now, now, android.view.MotionEvent.ACTION_DOWN, touchX, touchY, 0);
                 android.view.MotionEvent up = android.view.MotionEvent.obtain(
-                        now, now + 100, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
+                        now + 110, now + 110, android.view.MotionEvent.ACTION_UP, touchX, touchY, 0);
+
+                webView.dispatchTouchEvent(hover);
+                webView.dispatchTouchEvent(move);
                 webView.dispatchTouchEvent(down);
                 webView.dispatchTouchEvent(up);
+                hover.recycle();
+                move.recycle();
                 down.recycle();
                 up.recycle();
 
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("Turnstile: clicked (" + (attempt + 1) + "), waiting for token...");
+                tvStatus.setText("Turnstile: tap sent #" + (attempt + 1) + ", polling token...");
                 mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt), 1500);
 
             } catch (Exception e) {
