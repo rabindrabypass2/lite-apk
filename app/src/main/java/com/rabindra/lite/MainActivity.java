@@ -30,9 +30,9 @@ import android.text.TextUtils;
 
 import android.view.View;
 
-import android.webkit.CookieManager;
+import android.webkit.ConsoleMessage;
 
-import android.webkit.JavascriptInterface;
+import android.webkit.CookieManager;
 
 import android.webkit.JsPromptResult;
 
@@ -130,7 +130,7 @@ public class MainActivity extends AppCompatActivity {
 
     private static final DeviceProfile[] DEVICE_PROFILES = new DeviceProfile[]{
         // Flagship & Upper Mid-Range
-        new DeviceProfile("Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36", 9, 12, "ARM", "Mali-G715"),
+        new DeviceProfile("Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36", 8, 12, "ARM", "Mali-G715"),
         new DeviceProfile("Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36", 8, 12, "Qualcomm", "Adreno (TM) 750"),
         new DeviceProfile("Mozilla/5.0 (Linux; Android 14; CPH2581) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Mobile Safari/537.36", 8, 16, "Qualcomm", "Adreno (TM) 750"),
         new DeviceProfile("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.86 Mobile Safari/537.36", 8, 8, "ARM", "Mali-G710 MC10"),
@@ -169,7 +169,17 @@ public class MainActivity extends AppCompatActivity {
 
     private int lastProfileIdx = -1;
     private volatile DeviceProfile activeProfile = DEVICE_PROFILES[0];
+    private volatile String activeUa = DEVICE_PROFILES[0].ua;
     private volatile String currentSpoofJs = "";
+
+    private String getRealWebViewChromeVersion() {
+        try {
+            String defUa = WebSettings.getDefaultUserAgent(this);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("Chrome/(\\d+\\.\\d+\\.\\d+\\.\\d+)").matcher(defUa);
+            if (m.find()) return m.group(1);
+        } catch (Exception ignored) {}
+        return "131.0.6778.135";
+    }
 
     private void rotateDeviceProfile() {
         int nextIdx = RANDOM.nextInt(DEVICE_PROFILES.length);
@@ -179,6 +189,21 @@ public class MainActivity extends AppCompatActivity {
         lastProfileIdx = nextIdx;
         DeviceProfile p = DEVICE_PROFILES[nextIdx];
         activeProfile = p;
+
+        // Keep UA Chrome version synced with actual installed WebView binary (matches HTTP Sec-CH-UA)
+        String realVer = getRealWebViewChromeVersion();
+        String majorVer = realVer.contains(".") ? realVer.substring(0, realVer.indexOf('.')) : "131";
+        String syncedUa = p.ua.replaceFirst("Chrome/\\d+\\.\\d+\\.\\d+\\.\\d+", "Chrome/" + realVer);
+        activeUa = syncedUa;
+
+        // Parse model & Android version from UA for consistent userAgentData
+        String androidVer = syncedUa.contains("Android 13") ? "13.0.0" : "14.0.0";
+        String model = "Pixel 8 Pro";
+        try {
+            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("Android \\d+; ([^)]+)\\)").matcher(syncedUa);
+            if (mm.find()) model = mm.group(1).replace("'", "");
+        } catch (Exception ignored) {}
+
         int canvasXor = 1 + RANDOM.nextInt(250);
         int canvasCh = RANDOM.nextInt(3);
         double audioDelta = (1 + RANDOM.nextInt(95)) * 1e-7;
@@ -191,10 +216,14 @@ public class MainActivity extends AppCompatActivity {
             "try{" +
             "if(window.__fp_applied)return;" +
             "window.__fp_applied=true;" +
-            "Object.defineProperty(navigator,'webdriver',{get:function(){return false;},configurable:true});" +
-            "Object.defineProperty(navigator,'hardwareConcurrency',{get:function(){return " + p.cores + ";},configurable:true});" +
-            "Object.defineProperty(navigator,'deviceMemory',{get:function(){return " + p.memGb + ";},configurable:true});" +
-            "Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return " + touchPts + ";},configurable:true});" +
+            "var _nativeMap=typeof WeakMap!=='undefined'?new WeakMap():null;" +
+            "var _origToStr=Function.prototype.toString;" +
+            "function _maskFn(fn,name){if(_nativeMap)_nativeMap.set(fn,'function '+(name||'')+'() { [native code] }');return fn;}" +
+            "if(_nativeMap){var _patToStr=function toString(){return _nativeMap.has(this)?_nativeMap.get(this):_origToStr.call(this);};_nativeMap.set(_patToStr,_origToStr.call(_origToStr));Function.prototype.toString=_patToStr;}" +
+            "if(navigator.webdriver===true){try{Object.defineProperty(navigator,'webdriver',{get:_maskFn(function(){return false;},'get webdriver'),configurable:true});}catch(e){}}" +
+            // Spoof userAgentData to report Google Chrome + synced model/version instead of 'Android WebView'
+            "try{var _uad={brands:[{brand:'Chromium',version:'" + majorVer + "'},{brand:'Google Chrome',version:'" + majorVer + "'},{brand:'Not?A_Brand',version:'99'}],mobile:true,platform:'Android',getHighEntropyValues:_maskFn(function(hints){return Promise.resolve({brands:this.brands,mobile:true,platform:'Android',platformVersion:'" + androidVer + "',model:'" + model + "',uaFullVersion:'" + realVer + "',architecture:'',bitness:'',wow64:false});},'getHighEntropyValues'),toJSON:_maskFn(function(){return{brands:this.brands,mobile:true,platform:'Android'};},'toJSON')};Object.defineProperty(navigator,'userAgentData',{get:_maskFn(function(){return _uad;},'get userAgentData'),configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(navigator,'languages',{get:_maskFn(function(){return['en-IN','en-US','en'];},'get languages'),configurable:true});}catch(e){}" +
             "if(!window.chrome){" +
             "window.chrome={" +
             "runtime:{id:undefined,connect:function(){},sendMessage:function(){},onMessage:{addListener:function(){}}}," +
@@ -202,21 +231,27 @@ public class MainActivity extends AppCompatActivity {
             "csi:function(){return{startE:Date.now(),onloadT:Date.now(),pageT:0,tran:15};}," +
             "app:{isInstalled:false,getDetails:function(){},getIsInstalled:function(){},installState:function(){},runningState:function(){return 'cannot_run';}},tabs:{}" +
             "};}" +
-            "try{Object.defineProperty(navigator,'plugins',{get:function(){var a=[{name:'Chrome PDF Plugin',filename:'internal-pdf-viewer',description:'Portable Document Format'},{name:'Chrome PDF Viewer',filename:'mhjfbmdgcfjbbpaeojofohoefgiehjai',description:''}];a.refresh=function(){};return a;},configurable:true});}catch(e){}" +
-            "try{Object.defineProperty(navigator,'languages',{get:function(){return['en-IN','en-US','en'];},configurable:true});}catch(e){}" +
+            "var _locP=(location.pathname||'').toLowerCase(),_locH=(location.hostname||'').toLowerCase(),_docT=(document.title||'').toLowerCase(),_bodyT=(document.body&&document.body.innerText)?document.body.innerText.toLowerCase():'';" +
+            "var _isCf=_locP.indexOf('/cdn-cgi/')!==-1||_locH.indexOf('cloudflare.com')!==-1||_docT.indexOf('just a moment')!==-1||_bodyT.indexOf('performing security verification')!==-1||!!document.querySelector('#challenge-form,#turnstile-wrapper,script[src*=\"/cdn-cgi/challenge-platform/\"]');" +
+            // Only apply hardware/Canvas/WebGL/window.open overrides off Cloudflare challenge pages (preserves CF integrity checks)
+            "if(!_isCf){" +
+            "try{Object.defineProperty(navigator,'hardwareConcurrency',{get:_maskFn(function(){return " + p.cores + ";},'get hardwareConcurrency'),configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(navigator,'deviceMemory',{get:_maskFn(function(){return " + p.memGb + ";},'get deviceMemory'),configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(navigator,'maxTouchPoints',{get:_maskFn(function(){return " + touchPts + ";},'get maxTouchPoints'),configurable:true});}catch(e){}" +
             "try{window.open=function(u){if(u&&typeof u==='string'&&u.indexOf('http')===0){window.location.href=u;}return window;};}catch(e){}" +
             "try{" +
             "var _gp1=WebGLRenderingContext.prototype.getParameter;" +
-            "WebGLRenderingContext.prototype.getParameter=function(param){if(param===0x9245)return '" + safeVendor + "';if(param===0x9246)return '" + safeRenderer + "';return _gp1.apply(this,arguments);};" +
-            "if(window.WebGL2RenderingContext){var _gp2=WebGL2RenderingContext.prototype.getParameter;WebGL2RenderingContext.prototype.getParameter=function(param){if(param===0x9245)return '" + safeVendor + "';if(param===0x9246)return '" + safeRenderer + "';return _gp2.apply(this,arguments);};}" +
+            "WebGLRenderingContext.prototype.getParameter=_maskFn(function(param){if(param===0x9245)return 'Google Inc. (" + safeVendor + ")';if(param===0x9246)return 'ANGLE (" + safeVendor + ", " + safeRenderer + ", OpenGL ES 3.2)';return _gp1.apply(this,arguments);},'getParameter');" +
+            "if(window.WebGL2RenderingContext){var _gp2=WebGL2RenderingContext.prototype.getParameter;WebGL2RenderingContext.prototype.getParameter=_maskFn(function(param){if(param===0x9245)return 'Google Inc. (" + safeVendor + ")';if(param===0x9246)return 'ANGLE (" + safeVendor + ", " + safeRenderer + ", OpenGL ES 3.2)';return _gp2.apply(this,arguments);},'getParameter');}" +
             "}catch(e){}" +
             "try{" +
             "var _td=HTMLCanvasElement.prototype.toDataURL;" +
-            "HTMLCanvasElement.prototype.toDataURL=function(){try{var c=this.getContext('2d');if(c&&this.width>0&&this.height>0){var d=c.getImageData(0,0,Math.min(8,this.width),Math.min(8,this.height));if(d&&d.data.length>4){d.data[" + canvasCh + "]=(d.data[" + canvasCh + "]^" + canvasXor + ");c.putImageData(d,0,0);}}}catch(e){}return _td.apply(this,arguments);};" +
+            "HTMLCanvasElement.prototype.toDataURL=_maskFn(function(){try{if(this.width>0&&this.height>0){var tmp=document.createElement('canvas');tmp.width=this.width;tmp.height=this.height;var tc=tmp.getContext('2d');tc.drawImage(this,0,0);var d=tc.getImageData(0,0,Math.min(8,this.width),Math.min(8,this.height));if(d&&d.data.length>4){d.data[" + canvasCh + "]=(d.data[" + canvasCh + "]^" + canvasXor + ");tc.putImageData(d,0,0);return _td.apply(tmp,arguments);}}}catch(e){}return _td.apply(this,arguments);},'toDataURL');" +
             "}catch(e){}" +
             "try{" +
-            "if(window.AudioBuffer&&AudioBuffer.prototype.getChannelData){var _acd=AudioBuffer.prototype.getChannelData;AudioBuffer.prototype.getChannelData=function(){var r=_acd.apply(this,arguments);try{if(r&&r.length>0&&!r.__fp){r.__fp=true;r[0]=r[0]+" + audioDelta + ";}}catch(e){}return r;};}" +
+            "if(window.AudioBuffer&&AudioBuffer.prototype.getChannelData){var _acd=AudioBuffer.prototype.getChannelData;AudioBuffer.prototype.getChannelData=_maskFn(function(){var r=_acd.apply(this,arguments);try{if(r&&r.length>0&&!this.__fpDone){this.__fpDone=true;r[0]=r[0]+" + audioDelta + ";}}catch(e){}return r;},'getChannelData');}" +
             "}catch(e){}" +
+            "}" +
             "}catch(ex){}" +
             "})();";
     }
@@ -224,6 +259,20 @@ public class MainActivity extends AppCompatActivity {
     private static final String SCRIPT_LITE = 
 
         "(function(){\n" +
+
+        "    var _br = {\n" +
+
+        "        onStatusUpdate: function(s) { try { console.debug('__LITE_BR__:S:' + s); } catch(e){} },\n" +
+
+        "        setTargetDomain: function(d) { try { console.debug('__LITE_BR__:T:' + d); } catch(e){} },\n" +
+
+        "        getTargetDomain: function() { return (typeof window.__lite_td === 'string') ? window.__lite_td : ''; },\n" +
+
+        "        onMediafireDetected: function() { try { console.debug('__LITE_BR__:M'); } catch(e){} },\n" +
+
+        "        onRogueRedirectDetected: function(u) {}\n" +
+
+        "    };\n" +
 
         "    if (window.__lite_active) return;\n" +
 
@@ -259,9 +308,9 @@ public class MainActivity extends AppCompatActivity {
 
         "    if (isCloudflareChallengePage()) {\n" +
 
-        "        if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "        if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "            window.AndroidBridge.onStatusUpdate('Cloudflare Check (complete manually)');\n" +
+        "            _br.onStatusUpdate('Cloudflare Check (complete manually)');\n" +
 
         "        }\n" +
 
@@ -295,9 +344,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            if (isAdNetwork(u)) {\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onRogueRedirectDetected === 'function') {\n" +
+        "                if (_br && typeof _br.onRogueRedirectDetected === 'function') {\n" +
 
-        "                    window.AndroidBridge.onRogueRedirectDetected(u);\n" +
+        "                    _br.onRogueRedirectDetected(u);\n" +
 
         "                }\n" +
 
@@ -319,9 +368,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                if (isAdNetwork(u)) {\n" +
 
-        "                    if (window.AndroidBridge && typeof window.AndroidBridge.onRogueRedirectDetected === 'function') {\n" +
+        "                    if (_br && typeof _br.onRogueRedirectDetected === 'function') {\n" +
 
-        "                        window.AndroidBridge.onRogueRedirectDetected(u);\n" +
+        "                        _br.onRogueRedirectDetected(u);\n" +
 
         "                    }\n" +
 
@@ -365,9 +414,9 @@ public class MainActivity extends AppCompatActivity {
 
         "    function getDynamicTargetDomain() {\n" +
 
-        "        if (window.AndroidBridge && typeof window.AndroidBridge.getTargetDomain === 'function') {\n" +
+        "        if (_br && typeof _br.getTargetDomain === 'function') {\n" +
 
-        "            var bd = window.AndroidBridge.getTargetDomain();\n" +
+        "            var bd = _br.getTargetDomain();\n" +
 
         "            if (bd && bd.length > 2) return bd.toLowerCase();\n" +
 
@@ -405,9 +454,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                if (rawD.length > 2) {\n" +
 
-        "                    if (window.AndroidBridge && typeof window.AndroidBridge.setTargetDomain === 'function') {\n" +
+        "                    if (_br && typeof _br.setTargetDomain === 'function') {\n" +
 
-        "                        window.AndroidBridge.setTargetDomain(rawD);\n" +
+        "                        _br.setTargetDomain(rawD);\n" +
 
         "                    }\n" +
 
@@ -459,9 +508,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            var targetDomain = getDynamicTargetDomain();\n" +
 
-        "            if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "            if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                window.AndroidBridge.onStatusUpdate('Google: Target ' + (targetDomain || 'detecting...'));\n" +
+        "                _br.onStatusUpdate('Google: Target ' + (targetDomain || 'detecting...'));\n" +
 
         "            }\n" +
 
@@ -521,9 +570,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                    googleClickTriggered = true;\n" +
 
-        "                    if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                    if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                        window.AndroidBridge.onStatusUpdate('Clicking Link: ' + (targetDomain || 'First Link'));\n" +
+        "                        _br.onStatusUpdate('Clicking Link: ' + (targetDomain || 'First Link'));\n" +
 
         "                    }\n" +
 
@@ -621,9 +670,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                            googleClickTriggered = true;\n" +
 
-        "                            if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                            if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                                window.AndroidBridge.onStatusUpdate('Clicking Card: ' + targetDomain);\n" +
+        "                                _br.onStatusUpdate('Clicking Card: ' + targetDomain);\n" +
 
         "                            }\n" +
 
@@ -681,15 +730,15 @@ public class MainActivity extends AppCompatActivity {
 
         "                if (d.startsWith('www.')) d = d.substring(4);\n" +
 
-        "                if (d && window.AndroidBridge && typeof window.AndroidBridge.setTargetDomain === 'function') {\n" +
+        "                if (d && _br && typeof _br.setTargetDomain === 'function') {\n" +
 
-        "                    window.AndroidBridge.setTargetDomain(d);\n" +
+        "                    _br.setTargetDomain(d);\n" +
 
         "                }\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('Fast forwarding to Google Search...');\n" +
+        "                    _br.onStatusUpdate('Fast forwarding to Google Search...');\n" +
 
         "                }\n" +
 
@@ -731,11 +780,11 @@ public class MainActivity extends AppCompatActivity {
 
         "                if (!tkEl || !tkEl.value) {\n" +
 
-        "                    if (!window.__ls_cap_notice && window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                    if (!window.__ls_cap_notice && _br && typeof _br.onStatusUpdate === 'function') {\n" +
 
         "                        window.__ls_cap_notice = true;\n" +
 
-        "                        window.AndroidBridge.onStatusUpdate('LiteShort: auto-solving Turnstile...');\n" +
+        "                        _br.onStatusUpdate('LiteShort: auto-solving Turnstile...');\n" +
 
         "                    }\n" +
 
@@ -787,9 +836,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            window.__ls_xhr_done = true;\n" +
 
-        "            if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "            if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                window.AndroidBridge.onStatusUpdate('LiteShort: posting links/go...');\n" +
+        "                _br.onStatusUpdate('LiteShort: posting links/go...');\n" +
 
         "            }\n" +
 
@@ -815,9 +864,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                    if (r && r.status === 'success' && r.url) {\n" +
 
-        "                        if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                        if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                            window.AndroidBridge.onStatusUpdate('LiteShort: got link!');\n" +
+        "                            _br.onStatusUpdate('LiteShort: got link!');\n" +
 
         "                        }\n" +
 
@@ -827,9 +876,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                    }\n" +
 
-        "                    if (r && r.message && window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                    if (r && r.message && _br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                        window.AndroidBridge.onStatusUpdate('LiteShort: ' + r.message);\n" +
+        "                        _br.onStatusUpdate('LiteShort: ' + r.message);\n" +
 
         "                    }\n" +
 
@@ -883,9 +932,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            window.__dj_fired = true;\n" +
 
-        "            if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "            if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                window.AndroidBridge.onStatusUpdate('Blog: navigating to destination...');\n" +
+        "                _br.onStatusUpdate('Blog: navigating to destination...');\n" +
 
         "            }\n" +
 
@@ -975,9 +1024,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                window.__dj_fired = true;\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('Clicking rtg-snp2...');\n" +
+        "                    _br.onStatusUpdate('Clicking rtg-snp2...');\n" +
 
         "                }\n" +
 
@@ -1001,9 +1050,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                window.__dj_fired = true;\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('Submitting form...');\n" +
+        "                    _br.onStatusUpdate('Submitting form...');\n" +
 
         "                }\n" +
 
@@ -1027,9 +1076,9 @@ public class MainActivity extends AppCompatActivity {
 
         "                window.__dj_getlink_clicked = true;\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('Clicking Get Link...');\n" +
+        "                    _br.onStatusUpdate('Clicking Get Link...');\n" +
 
         "                }\n" +
 
@@ -1037,9 +1086,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            } else if (!window.__dj_getlink_clicked) {\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onStatusUpdate === 'function') {\n" +
+        "                if (_br && typeof _br.onStatusUpdate === 'function') {\n" +
 
-        "                    window.AndroidBridge.onStatusUpdate('Script Active: ' + location.hostname);\n" +
+        "                    _br.onStatusUpdate('Script Active: ' + location.hostname);\n" +
 
         "                }\n" +
 
@@ -1059,9 +1108,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            if (h.indexOf('mediafire.com') !== -1 || document.querySelector('a[href*=\"mediafire.com\"]')) {\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onMediafireDetected === 'function') {\n" +
+        "                if (_br && typeof _br.onMediafireDetected === 'function') {\n" +
 
-        "                    window.AndroidBridge.onMediafireDetected();\n" +
+        "                    _br.onMediafireDetected();\n" +
 
         "                    return true;\n" +
 
@@ -1107,9 +1156,9 @@ public class MainActivity extends AppCompatActivity {
 
         "            if (isAdNetwork(h) || isAdNetwork(href)) {\n" +
 
-        "                if (window.AndroidBridge && typeof window.AndroidBridge.onRogueRedirectDetected === 'function') {\n" +
+        "                if (_br && typeof _br.onRogueRedirectDetected === 'function') {\n" +
 
-        "                    window.AndroidBridge.onRogueRedirectDetected(location.href);\n" +
+        "                    _br.onRogueRedirectDetected(location.href);\n" +
 
         "                    return true;\n" +
 
@@ -1351,7 +1400,8 @@ public class MainActivity extends AppCompatActivity {
         }
         tvStatus.setTextColor(Color.parseColor("#00BCD4"));
         tvStatus.setText("AutoClick: waiting for Turnstile...");
-        mainHandler.postDelayed(() -> findAndClickTurnstile(0, gen), 2400);
+        int initialDelay = 3100 + RANDOM.nextInt(800);
+        mainHandler.postDelayed(() -> findAndClickTurnstile(0, gen), initialDelay);
     }
 
     /** Fallback kernel-level tap via root shell when AccessibilityService isn't connected yet */
@@ -1366,19 +1416,39 @@ public class MainActivity extends AppCompatActivity {
         }).start();
     }
 
-    /** PlayStore Auto-Clicker dispatch: AccessibilityService.dispatchGesture() with root fallback */
+    /** PlayStore Auto-Clicker dispatch: human micro-scroll then AccessibilityService.dispatchGesture() */
     private void performAutoClickAt(final int screenX, final int screenY, final int strategy, final int attempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
 
-        AutoClickService svc = AutoClickService.getInstance();
+        final AutoClickService svc = AutoClickService.getInstance();
         if (svc != null) {
-            boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
-                if (gen != tsGen) return;
+            Runnable doTap = () -> {
+                if (gen != tsGen || !tsSolving) return;
+                boolean dispatched = svc.performTap((float) screenX, (float) screenY, () -> {
+                    if (gen != tsGen) return;
+                    tvStatus.setTextColor(Color.parseColor("#00BCD4"));
+                    tvStatus.setText("AutoClick(s" + strategy + ") #" + (attempt + 1) + " waiting...");
+                    mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
+                });
+                if (!dispatched) {
+                    mainHandler.postDelayed(() -> findAndClickTurnstile(attempt + 1, gen), 2000);
+                }
+            };
+
+            // Before first attempt, perform natural finger micro-scroll above widget so Turnstile logs human touch history
+            if (attempt == 0) {
+                float sx = Math.max(80f, screenX + 90f);
+                float sy = Math.max(200f, screenY - 120f);
                 tvStatus.setTextColor(Color.parseColor("#00BCD4"));
-                tvStatus.setText("AutoClick(s" + strategy + ") #" + (attempt + 1) + " waiting...");
-                mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 1800);
-            });
-            if (dispatched) return;
+                tvStatus.setText("AutoClick(s" + strategy + "): human scroll...");
+                boolean swiped = svc.performSwipe(sx, sy, sx - 6f, sy + 28f, 240, () -> {
+                    int pauseMs = 550 + RANDOM.nextInt(350);
+                    mainHandler.postDelayed(doTap, pauseMs);
+                });
+                if (swiped) return;
+            }
+            doTap.run();
+            return;
         }
 
         // Accessibility not connected yet — prompt once & use root input tap fallback
@@ -1387,7 +1457,7 @@ public class MainActivity extends AppCompatActivity {
             if (gen != tsGen) return;
             tvStatus.setTextColor(Color.parseColor("#00BCD4"));
             tvStatus.setText("RootTap(s" + strategy + ") #" + (attempt + 1) + " waiting...");
-            mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 1800);
+            mainHandler.postDelayed(() -> pollTurnstileToken(0, attempt, gen), 2200);
         });
     }
 
@@ -1456,8 +1526,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void pollTurnstileToken(final int poll, final int clickAttempt, final int gen) {
         if (gen != tsGen || !tsSolving || isRotating || isMediafireTriggering || isResetting) return;
-        if (poll >= 10) {
-            // 10s without navigation or token — retry click
+        if (poll >= 14) {
+            // 14s without navigation or token — retry click
             mainHandler.postDelayed(() -> findAndClickTurnstile(clickAttempt + 1, gen), 300);
             return;
         }
@@ -1478,82 +1548,42 @@ public class MainActivity extends AppCompatActivity {
         tvStatus.setText("Turnstile: solved! Submitting...");
         webView.evaluateJavascript(
             "try{window.__ls_cap_notice=false;window.__ls_xhr_done=false;}catch(e){}", null);
-        mainHandler.postDelayed(() -> webView.evaluateJavascript(SCRIPT_LITE, null), 400);
+        mainHandler.postDelayed(() -> injectLiteScript(webView), 400);
     }
 
+    private void injectLiteScript(WebView view) {
+        if (view == null) return;
+        String td = dynamicTargetDomain != null ? dynamicTargetDomain.replace("'", "") : "";
+        if (!td.isEmpty()) {
+            view.evaluateJavascript("window.__lite_td='" + td + "';" + SCRIPT_LITE, null);
+        } else {
+            view.evaluateJavascript(SCRIPT_LITE, null);
+        }
+    }
 
-
-    public class WebAppInterface {
-
-        @JavascriptInterface
-
-        public void onMediafireDetected() {
-
+    private void handleBridgeMessage(String msg) {
+        if (msg == null || !msg.startsWith("__LITE_BR__:")) return;
+        String body = msg.substring("__LITE_BR__:".length());
+        if (body.equals("M")) {
             runOnUiThread(() -> checkAndHandleMediafire("https://www.mediafire.com"));
-
-        }
-
-
-
-        @JavascriptInterface
-
-        public void onRogueRedirectDetected(String rogueUrl) {
-
-            // Silently drop rogue ad attempts without resetting the shortener
-
-        }
-
-
-
-        @JavascriptInterface
-
-        public void setTargetDomain(String domain) {
-
-            if (domain != null && !domain.isEmpty()) {
-
-                dynamicTargetDomain = domain.toLowerCase().trim();
-
+        } else if (body.startsWith("T:")) {
+            String domain = body.substring(2).toLowerCase().trim();
+            if (!domain.isEmpty()) {
+                dynamicTargetDomain = domain;
             }
-
-        }
-
-
-
-        @JavascriptInterface
-
-        public String getTargetDomain() {
-
-            return dynamicTargetDomain != null ? dynamicTargetDomain : "";
-
-        }
-
-
-
-        @JavascriptInterface
-
-        public void onStatusUpdate(String status) {
-
+        } else if (body.startsWith("S:")) {
+            final String status = body.substring(2);
             runOnUiThread(() -> {
-
-                if (!isRotating && !isMediafireTriggering && !isResetting && status != null) {
-
+                if (!isRotating && !isMediafireTriggering && !isResetting && !status.isEmpty()) {
                     armWatchdog();
-
                     tvStatus.setTextColor(Color.parseColor("#00E676"));
-
                     tvStatus.setText(status);
-
-                    // JS detected CF interstitial on same-origin page → trigger auto-click
                     if (status.contains("Cloudflare Check") || status.contains("solving Turnstile")) {
                         scheduleTurnstileAutoClick();
                     }
-
                 }
-
             });
-
         }
-
     }
 
 
@@ -1655,21 +1685,29 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-        // Initialize per-cycle device profile & User-Agent
+        // Initialize per-cycle device profile & User-Agent (synced Chrome version)
         rotateDeviceProfile();
         try {
-            settings.setUserAgentString(activeProfile.ua);
+            settings.setUserAgentString(activeUa);
         } catch (Exception ignored) {
             String baseUa = WebSettings.getDefaultUserAgent(this);
             String cleanUa = baseUa.replace("; wv", "").replaceAll("Version/\\d+\\.\\d+\\s*", "");
             settings.setUserAgentString(cleanUa);
         }
 
-        webView.addJavascriptInterface(new WebAppInterface(), "AndroidBridge");
-
-
+        // Console bridge replaces window.AndroidBridge to eliminate WebView bridge detection
 
         webView.setWebChromeClient(new WebChromeClient() {
+
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                if (consoleMessage != null && consoleMessage.message() != null
+                        && consoleMessage.message().startsWith("__LITE_BR__:")) {
+                    handleBridgeMessage(consoleMessage.message());
+                    return true;
+                }
+                return super.onConsoleMessage(consoleMessage);
+            }
 
             @Override
 
@@ -1693,7 +1731,7 @@ public class MainActivity extends AppCompatActivity {
 
                     if (!curUrl.contains("/cdn-cgi/") && !curUrl.contains("challenges.cloudflare.com")) {
 
-                        view.evaluateJavascript(SCRIPT_LITE, null);
+                        injectLiteScript(view);
 
                     }
 
@@ -1811,7 +1849,7 @@ public class MainActivity extends AppCompatActivity {
 
                     }
 
-                    view.evaluateJavascript(SCRIPT_LITE, null);
+                    injectLiteScript(view);
 
                 }
 
@@ -1877,7 +1915,7 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-                view.evaluateJavascript(SCRIPT_LITE, null);
+                injectLiteScript(view);
 
             }
 
@@ -2572,7 +2610,7 @@ public class MainActivity extends AppCompatActivity {
         rotateDeviceProfile();
         try {
             if (webView != null) {
-                webView.getSettings().setUserAgentString(activeProfile.ua);
+                webView.getSettings().setUserAgentString(activeUa);
             }
         } catch (Exception ignored) {
             String baseUa = WebSettings.getDefaultUserAgent(this);
