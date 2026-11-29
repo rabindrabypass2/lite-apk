@@ -181,7 +181,7 @@ public class AutoClickService extends AccessibilityService {
                         ? node.getContentDescription().toString().toLowerCase() : "";
 
                 boolean isCheckboxNode = cls.contains("CheckBox") || node.isCheckable();
-                if (isCheckboxNode && r.width() < 260 * density && r.height() < 160 * density) {
+                if (isCheckboxNode && r.width() <= 90 * density && r.height() <= 90 * density) {
                     checkboxHit = new float[]{r.centerX(), r.centerY()};
                     node.recycle();
                     break;
@@ -189,10 +189,13 @@ public class AutoClickService extends AccessibilityService {
 
                 if (labelHit == null && (txt.contains("verify you are human")
                         || desc.contains("verify you are human"))) {
-                    if (r.width() > 180 * density) {
-                        labelHit = new float[]{r.left + 28f * density, r.centerY()};
-                    } else {
-                        float cx = Math.max(webViewScreenBounds.left + 20f * density, r.left - 24f * density);
+                    if (r.width() >= 240 * density && r.width() <= 360 * density
+                            && r.height() >= 45 * density && r.height() <= 105 * density) {
+                        // Exact Turnstile widget container: checkbox center sits ~29dp from box left
+                        labelHit = new float[]{r.left + 29f * density, r.centerY()};
+                    } else if (r.width() < 240 * density && r.height() <= 70 * density) {
+                        // Label text node: checkbox sits ~24dp to the left of the text start
+                        float cx = Math.max(webViewScreenBounds.left + 28f * density, r.left - 24f * density);
                         labelHit = new float[]{cx, r.centerY()};
                     }
                 }
