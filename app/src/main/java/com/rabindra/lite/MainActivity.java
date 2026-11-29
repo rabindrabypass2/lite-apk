@@ -1489,6 +1489,7 @@ public class MainActivity extends AppCompatActivity {
         // Launch Chrome with the CF challenge URL — Chrome passes natively
         final String cfUrl = "https://" + host;
         CfCookieBridge.launchChrome(this, cfUrl);
+        Toast.makeText(this, "Chrome এ CF solve হচ্ছে... app এ ফিরুন", Toast.LENGTH_LONG).show();
 
         // Poll Chrome cookie DB in background
         cfCookieBridge.pollForCfClearance(host, 90000, new CfCookieBridge.Callback() {
