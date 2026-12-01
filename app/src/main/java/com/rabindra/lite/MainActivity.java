@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.View;
@@ -1199,13 +1200,14 @@ public class MainActivity extends AppCompatActivity {
     private volatile int autoReloadStreak = 0;
     private volatile boolean pageHadServerError = false;
     private volatile boolean serverErrorReloadPending = false;
+    private volatile String lastHttpErrorUrl = "";
+    private volatile long lastHttpErrorAt = 0L;
     private final Runnable serverErrorReloadRunnable = new Runnable() {
         @Override
         public void run() {
             serverErrorReloadPending = false;
             if (isRotating || isMediafireTriggering || isResetting || webView == null) return;
             lastAutoReloadAt = SystemClock.elapsedRealtime();
-            armWatchdog();
             String cur = webView.getUrl();
             if (cur == null || cur.isEmpty() || cur.equals("about:blank")) {
                 webView.loadUrl(TARGET_URL);
@@ -1234,7 +1236,9 @@ public class MainActivity extends AppCompatActivity {
         String label = (reason != null && !reason.isEmpty()) ? reason : "Server Error";
         tvStatus.setTextColor(Color.parseColor("#FF7043"));
         tvStatus.setText(label + " — auto-refreshing #" + autoReloadStreak + "...");
-        armWatchdog();
+        if (autoReloadStreak <= 10) {
+            armWatchdog();
+        }
         mainHandler.removeCallbacks(serverErrorReloadRunnable);
         mainHandler.postDelayed(serverErrorReloadRunnable, delayMs);
     }
@@ -1592,9 +1596,13 @@ public class MainActivity extends AppCompatActivity {
 
                 super.onPageStarted(view, url, favicon);
 
-                pageHadServerError = false;
+                boolean sameHttpErrUrl = url != null && url.equals(lastHttpErrorUrl)
+                        && (SystemClock.elapsedRealtime() - lastHttpErrorAt) < 1500L;
 
-                cancelServerErrorReload();
+                if (!sameHttpErrUrl) {
+                    pageHadServerError = false;
+                    cancelServerErrorReload();
+                }
 
                 if (url != null && !url.equals("about:blank")) {
 
@@ -1718,12 +1726,23 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onFormResubmission(WebView view, Message dontResend, Message resend) {
+                if (resend != null) {
+                    resend.sendToTarget();
+                } else {
+                    super.onFormResubmission(view, dontResend, resend);
+                }
+            }
+
+            @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 super.onReceivedHttpError(view, request, errorResponse);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request != null && request.isForMainFrame() && errorResponse != null) {
-                    int code = errorResponse.getStatusCode();
+                    final int code = errorResponse.getStatusCode();
                     if ((code >= 520 && code <= 526) || code == 502 || code == 503 || code == 504) {
-                        scheduleServerErrorReload("Error " + code);
+                        lastHttpErrorUrl = request.getUrl() != null ? request.getUrl().toString() : "";
+                        lastHttpErrorAt = SystemClock.elapsedRealtime();
+                        runOnUiThread(() -> scheduleServerErrorReload("Error " + code));
                     }
                 }
             }
@@ -2186,6 +2205,8 @@ public class MainActivity extends AppCompatActivity {
 
         pageHadServerError = false;
 
+        lastHttpErrorUrl = "";
+
         autoReloadStreak = 0;
 
         cancelServerErrorReload();
@@ -2387,6 +2408,8 @@ public class MainActivity extends AppCompatActivity {
     private void refreshIpAndLoad(boolean reloadWeb) {
 
         pageHadServerError = false;
+
+        lastHttpErrorUrl = "";
 
         autoReloadStreak = 0;
 
