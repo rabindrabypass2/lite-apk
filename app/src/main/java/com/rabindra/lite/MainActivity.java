@@ -76,7 +76,7 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
 
-    private Button btnAirplane;
+    private Button btnInternet;
 
     private Button btnReload;
 
@@ -1386,7 +1386,7 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-        btnAirplane = findViewById(R.id.btn_airplane);
+        btnInternet = findViewById(R.id.btn_internet);
 
         btnReload = findViewById(R.id.btn_reload);
 
@@ -1751,7 +1751,7 @@ public class MainActivity extends AppCompatActivity {
 
 
 
-        btnAirplane.setOnClickListener(v -> startAirplaneReset());
+        btnInternet.setOnClickListener(v -> startInternetReset());
 
         btnReload.setOnClickListener(v -> refreshIpAndLoad(true));
 
@@ -2003,7 +2003,7 @@ public class MainActivity extends AppCompatActivity {
 
                 isResetting = false;
 
-                startAirplaneReset();
+                startInternetReset();
 
             }, 1500);
 
@@ -2065,7 +2065,7 @@ public class MainActivity extends AppCompatActivity {
 
                     isMediafireTriggering = false;
 
-                    startAirplaneReset();
+                    startInternetReset();
 
                 }, 2000);
 
@@ -2183,136 +2183,103 @@ public class MainActivity extends AppCompatActivity {
 
     private void setButtonsEnabled(boolean enabled) {
 
-        btnAirplane.setEnabled(enabled);
+        btnInternet.setEnabled(enabled);
 
         btnReload.setEnabled(enabled);
 
     }
 
+    // Hotspot-Safe Internet IP Rotation: toggles cellular network mode (2G/3G <-> 4G/5G) via cmd phone, falling back to mobile data toggle (svc data disable/enable) without touching Airplane Mode
+    private void runInternetCycleRoot(int dwellMs, boolean randomizeAndroidId) {
+        StringBuilder script = new StringBuilder();
+        script.append("SUB=$(dumpsys isub 2>/dev/null | sed -n 's/.*defaultDataSubId=\\([0-9]*\\).*/\\1/p' | head -n 1)\n");
+        script.append("LINE=$(dumpsys isub 2>/dev/null | grep \"id=${SUB:-1} \" | head -n 1)\n");
+        script.append("SLOT=$(echo \"$LINE\" | sed -n 's/.*simSlotIndex=\\([0-9]*\\).*/\\1/p')\n");
+        script.append("MASK=$(echo \"$LINE\" | sed -n 's/.*user=\\([0-9]*\\).*/\\1/p')\n");
+        script.append("[ -z \"$SLOT\" ] && SLOT=0\n");
+        script.append("ORIG_BIN=\"\"\n");
+        script.append("if [ -n \"$MASK\" ] && [ \"$MASK\" -gt 0 ] 2>/dev/null; then\n");
+        script.append("  V=$MASK\n");
+        script.append("  while [ \"$V\" -gt 0 ]; do\n");
+        script.append("    ORIG_BIN=\"$((V & 1))$ORIG_BIN\"\n");
+        script.append("    V=$((V >> 1))\n");
+        script.append("  done\n");
+        script.append("  while [ \"${#ORIG_BIN}\" -lt 20 ]; do ORIG_BIN=\"0$ORIG_BIN\"; done\n");
+        script.append("else\n");
+        script.append("  ORIG_BIN=\"11000001000000000000\"\n");
+        script.append("fi\n");
+        script.append("[ \"$ORIG_BIN\" = \"00001011101111111111\" ] && ORIG_BIN=\"11000001000000000000\"\n");
+        if (randomizeAndroidId) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 16; i++) {
+                sb.append(Integer.toHexString(RANDOM.nextInt(16)));
+            }
+            String newAid = sb.toString();
+            script.append("settings put secure android_id ").append(newAid).append("; ")
+                  .append("content call --uri content://settings/secure --method PUT_secure --arg android_id --extra value:s:").append(newAid).append("; ")
+                  .append("rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml\n");
+        }
+        String dwellSec = String.format(java.util.Locale.US, "%.1f", dwellMs / 1000.0);
+        script.append("if cmd phone set-allowed-network-types-for-users -s \"$SLOT\" 00001011101111111111 >/dev/null 2>&1; then\n");
+        script.append("  sleep ").append(dwellSec).append("\n");
+        script.append("  cmd phone set-allowed-network-types-for-users -s \"$SLOT\" \"$ORIG_BIN\" >/dev/null 2>&1\n");
+        script.append("else\n");
+        script.append("  svc data disable >/dev/null 2>&1\n");
+        script.append("  sleep ").append(dwellSec).append("\n");
+        script.append("  svc data enable >/dev/null 2>&1\n");
+        script.append("fi\n");
+        runRootCommand(script.toString());
+    }
 
-
-    private void startAirplaneReset() {
-
+    private void startInternetReset() {
         if (isRotating) return;
-
         isRotating = true;
-
         isMediafireTriggering = false;
-
         isResetting = false;
-
         isHandlingError = false;
-
         pageHadServerError = false;
-
         lastHttpErrorUrl = "";
-
         autoReloadStreak = 0;
-
         cancelServerErrorReload();
-
         disarmWatchdog();
 
-
-
         mainHandler.post(() -> {
-
             setButtonsEnabled(false);
-
+            progressBar.setVisibility(View.VISIBLE);
             tvStatus.setTextColor(Color.parseColor("#FFA500"));
-
-            tvStatus.setText("Airplane ON...");
-
+            tvStatus.setText("Rotating IP (Hotspot Safe)...");
         });
 
-
-
         new Thread(() -> {
+            runInternetCycleRoot(1800, true);
 
-            // Proven root airplane toggle (works across Android 11, 12, 13, 14)
-
-            runRootCommand("cmd connectivity airplane-mode enable || settings put global airplane_mode_on 1");
-
-
-
-            // Randomize Android ID silently via root during airplane mode toggle
-
-            try {
-
-                StringBuilder sb = new StringBuilder();
-
-                for (int i = 0; i < 16; i++) {
-
-                    sb.append(Integer.toHexString(RANDOM.nextInt(16)));
-
-                }
-
-                String newAid = sb.toString();
-                runRootCommand("settings put secure android_id " + newAid + "; content call --uri content://settings/secure --method PUT_secure --arg android_id --extra value:s:" + newAid + "; rm -f /data/data/com.google.android.gms/shared_prefs/adid_settings.xml");
-
-            } catch (Exception ignored) {}
-
-
-
-            try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
-
-
-
-            mainHandler.post(() -> tvStatus.setText("Airplane OFF..."));
-
-            runRootCommand("cmd connectivity airplane-mode disable || settings put global airplane_mode_on 0");
-
-
-
-            mainHandler.post(() -> tvStatus.setText("Connecting 4G..."));
-
-
+            mainHandler.post(() -> tvStatus.setText("Reconnecting 4G..."));
 
             boolean connected = false;
-
             for (int i = 0; i < 45; i++) {
-
                 try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-
                 if (isInternetAvailable()) {
-
                     connected = true;
-
                     break;
-
                 }
-
             }
-
-
 
             if (!connected) {
-
                 mainHandler.post(() -> tvStatus.setText("Awaiting 4G..."));
-
-                try { Thread.sleep(3000); } catch (InterruptedException ignored) {}
-
+                try { Thread.sleep(2500); } catch (InterruptedException ignored) {}
             } else {
-
                 try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-
             }
 
-
-
             String newIp = fetchPublicIp();
-
-
 
             for (int ipRetry = 1; ipRetry <= 3; ipRetry++) {
                 if (previousIp.isEmpty() || previousIp.equals("...") || previousIp.equals("Connected") || previousIp.equals("Unknown") || !newIp.equals(previousIp)) {
                     break;
                 }
                 final int retryNum = ipRetry;
-                mainHandler.post(() -> tvStatus.setText("Same IP! Re-toggling Airplane (" + retryNum + "/3)..."));
-                runRootCommand("cmd connectivity airplane-mode enable || settings put global airplane_mode_on 1");
-                try { Thread.sleep(2500); } catch (InterruptedException ignored) {}
-                runRootCommand("cmd connectivity airplane-mode disable || settings put global airplane_mode_on 0");
+                mainHandler.post(() -> tvStatus.setText("Same IP! Retrying (" + retryNum + "/3)..."));
+                runInternetCycleRoot(2400, false);
                 for (int i = 0; i < 40; i++) {
                     try { Thread.sleep(500); } catch (InterruptedException ignored) {}
                     if (isInternetAvailable()) break;
@@ -2323,56 +2290,40 @@ public class MainActivity extends AppCompatActivity {
 
             previousIp = newIp;
 
-
-
             final String finalIp = newIp;
-
             mainHandler.post(() -> {
-
                 currentIp = finalIp;
-
                 tvIp.setText("IP: " + finalIp);
-
+                Toast.makeText(MainActivity.this, "New IP: " + finalIp, Toast.LENGTH_SHORT).show();
                 tvStatus.setText("Ready");
-
                 setButtonsEnabled(true);
-
                 isRotating = false;
-
-
-
                 refreshIpAndLoad(true);
-
             });
-
         }).start();
-
     }
 
-
-
+    // Active multi-endpoint check: Google captive portal + ipify
     private boolean isInternetAvailable() {
-
-        try {
-
-            HttpURLConnection conn = (HttpURLConnection) (new URL("https://connectivitycheck.gstatic.com/generate_204").openConnection());
-
-            conn.setRequestProperty("User-Agent", "Android");
-
-            conn.setConnectTimeout(1500);
-
-            conn.setReadTimeout(1500);
-
-            conn.connect();
-
-            return (conn.getResponseCode() == 204);
-
-        } catch (Exception e) {
-
-            return false;
-
+        String[] testUrls = new String[]{
+            "http://connectivitycheck.gstatic.com/generate_204",
+            "http://clients3.google.com/generate_204",
+            "https://api.ipify.org"
+        };
+        for (String testUrl : testUrls) {
+            try {
+                URL url = new URL(testUrl);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(1500);
+                conn.setReadTimeout(1500);
+                conn.setInstanceFollowRedirects(false);
+                int code = conn.getResponseCode();
+                if (code == 200 || code == 204) {
+                    return true;
+                }
+            } catch (Exception ignored) {}
         }
-
+        return false;
     }
 
 
