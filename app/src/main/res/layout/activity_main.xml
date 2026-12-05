@@ -34,10 +34,10 @@
         android:elevation="8dp">
 
         <Button
-            android:id="@+id/btn_airplane"
+            android:id="@+id/btn_internet"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:text="✈️ NEW IP"
+            android:text="🌐 NEW IP"
             android:textColor="#FFFFFF"
             android:textSize="11sp"
             android:textStyle="bold"
